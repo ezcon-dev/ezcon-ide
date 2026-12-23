@@ -1,0 +1,22 @@
+{
+  "id": "esu.ocean",
+  "name": "Ocean",
+  "version": "1.0.0",
+  "description": "Bộ màu xanh biển, gói tiếng Pháp (mẫu) và language server cho Terraform",
+  "api": 1,
+  "contributes": {
+    "themes": [
+      {
+        "name": "Ocean",
+        "colors": {
+          "background": "#0f1c2e", "sidebar": "#13243a", "panel": "#0b1624", "border": "#22395a", "hover": "#1a2f4b", "selection": "#234066",
+          "text": "#dce8f7", "muted": "#8fa8c7", "accent": "#4fd1c5", "green": "#7ee0a1", "red": "#ff9b9b", "yellow": "#f6d06f", "blue": "#7fb8ff"
+        }
+      }
+    ],
+    "locales": [{ "code": "fr", "name": "Français", "file": "fr.json" }],
+    "servers": [
+      { "language": "terraform", "extensions": ["tf", "tfvars"], "program": "terraform-ls", "args": ["serve"], "install": "brew install hashicorp/tap/terraform-ls" }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+//! Lõi Esu IDE, không phụ thuộc giao diện để test được độc lập.
+pub mod account;
+pub mod agent;
+pub mod codescan;
+pub mod dap;
+pub mod files;
+pub mod desktop;
+pub mod git;
+pub mod governor;
+pub mod lsp;
+pub mod mcp;
+pub mod process;
+pub mod progress;
+pub mod rpc;
+pub mod search;
+pub mod security;
+pub mod sessions;
+pub mod store;
+pub mod tasks;
+pub mod term;

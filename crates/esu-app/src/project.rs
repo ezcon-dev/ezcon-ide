@@ -1,0 +1,274 @@
+//! Trạng thái sống của một dự án. Khi ngủ chỉ còn `ProjectState`.
+use crate::language::Doc;
+use crate::term_view::TermView;
+use esu_core::account::Profile;
+use esu_core::governor::State;
+use esu_core::store::ProjectState;
+use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
+use gpui_kit::component::input::{EditorState, InputState, LineDecorationCollection};
+use gpui_kit::*;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+pub struct FileTab {
+    pub path: PathBuf,
+    pub editor: Entity<EditorState>,
+    pub language: &'static str,
+    pub seen: Option<SystemTime>,
+    /// Số dòng lần cuối, để điểm dừng dời theo khi chèn hay xoá dòng.
+    pub lines: usize,
+    pub dirty: bool,
+    pub plain: bool,
+    /// File đã bị sửa từ bên ngoài trong khi ở đây có thay đổi chưa lưu.
+    pub conflict: bool,
+    pub doc: Option<Rc<Doc>>,
+    pub sync: Option<Task<()>>,
+    pub marks: LineDecorationCollection,
+    pub _events: Subscription,
+}
+
+pub struct DiffTab {
+    pub path: PathBuf,
+    pub staged: bool,
+    pub hunks: Vec<git::Hunk>,
+}
+
+#[derive(Default)]
+pub struct CodeScan {
+    pub report: Option<Result<codescan::Report, String>>,
+    /// Đang quét; bỏ đi là dừng.
+    pub running: Option<codescan::Stop>,
+    /// Mục đang xem chi tiết.
+    pub pick: Option<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Page {
+    Security,
+    /// Kết quả quét mã nguồn.
+    Code(codescan::Kind),
+    Overview,
+    Processes,
+    Settings,
+    Extensions,
+    /// Trang Markdown do extension tạo: tiêu đề và nội dung.
+    Report(SharedString, SharedString),
+}
+
+pub enum Tab {
+    File(Box<FileTab>),
+    Diff(DiffTab),
+    Page(Page),
+}
+
+pub struct Question {
+    pub text: String,
+    pub header: String,
+    pub options: Vec<(String, String)>,
+    pub multi: bool,
+    pub chosen: BTreeSet<usize>,
+    pub other: Entity<InputState>,
+}
+
+pub enum Item {
+    /// `before`: tin trả lời cuối cùng trước câu này, là chỗ cắt khi quay lại.
+    User { text: String, files: Vec<String>, uuid: Option<String>, before: Option<String> },
+    Text(String),
+    Thinking { text: String, open: bool },
+    Tool { id: String, name: String, detail: String, result: Option<(String, bool)>, open: bool },
+    Note(String),
+    Error(String),
+    Permission { id: String, tool: String, detail: String, input: Value, always: Value, answer: Option<bool> },
+    Question { id: String, input: Value, questions: Vec<Question>, answer: Option<bool> },
+    Plan { id: String, input: Value, plan: String, answer: Option<bool> },
+}
+
+impl Item {
+    /// Đang chờ người dùng quyết định.
+    pub fn waiting(&self) -> bool {
+        matches!(self, Self::Permission { answer: None, .. } | Self::Question { answer: None, .. } | Self::Plan { answer: None, .. })
+    }
+}
+
+/// Ảnh hoặc PDF chờ gửi.
+#[derive(Clone)]
+pub struct Attached {
+    pub name: String,
+    pub block: Value,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    pub items: Vec<Item>,
+    pub agent: Option<agent::Agent>,
+    pub busy: bool,
+    pub session: Option<String>,
+    pub model: String,
+    pub delta: String,
+    pub scroll: ScrollHandle,
+    /// Trả lời của `initialize`: lệnh, model và agent dùng được.
+    pub info: Option<Rc<Value>>,
+    /// Mức suy nghĩ đang áp dụng, theo Claude Code.
+    pub effort: String,
+    /// Chế độ quyền đang áp dụng, theo Claude Code.
+    pub mode: String,
+    pub context: Option<Value>,
+    pub attached: Vec<Attached>,
+    /// Câu gõ trong khi Claude đang bận, gửi khi xong lượt.
+    pub queue: Vec<(String, Vec<Attached>)>,
+    pub last_reply: Option<String>,
+    /// Lần chạy tới cắt hội thoại sau tin này.
+    pub rewind_to: Option<String>,
+    /// Đã đọc lại lịch sử của `session`.
+    pub loaded: bool,
+    pub cost: f64,
+}
+
+pub struct Row {
+    pub path: PathBuf,
+    pub name: String,
+    pub depth: usize,
+    pub is_dir: bool,
+}
+
+pub struct Diagnostic {
+    pub line: u32,
+    pub column: u32,
+    /// 1 lỗi, 2 cảnh báo, 3 thông tin, 4 gợi ý.
+    pub severity: u64,
+    pub message: String,
+}
+
+pub struct Debugging {
+    /// Chưa có khi còn đang khởi động.
+    pub session: Option<Arc<dap::Session>>,
+    pub thread: Option<i64>,
+    pub reason: String,
+    pub frames: Vec<dap::Frame>,
+    pub variables: Vec<(usize, dap::Variable)>,
+    pub output: String,
+}
+
+pub struct Project {
+    pub id: u64,
+    pub root: PathBuf,
+    pub name: String,
+    pub profile: Option<Profile>,
+    pub state: State,
+    pub last: Instant,
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
+    pub expanded: BTreeSet<PathBuf>,
+    pub rows: Vec<Row>,
+    pub index: Option<Rc<Vec<String>>>,
+    pub git: Option<git::Status>,
+    pub terms: Vec<(u64, Entity<TermView>)>,
+    pub term: usize,
+    pub chat: Chat,
+    pub servers: HashMap<&'static str, Arc<lsp::Client>>,
+    /// Server chưa cài hoặc đã hỏng: báo một lần, không thử lại liên tục.
+    pub missing: BTreeMap<&'static str, String>,
+    pub diagnostics: BTreeMap<PathBuf, (Value, Vec<Diagnostic>)>,
+    pub report: Option<Result<security::Report, String>>,
+    pub scanning: bool,
+    /// Theo thứ tự của `codescan::Kind`.
+    pub code: [CodeScan; 2],
+    pub progress: Option<progress::Progress>,
+    pub tasks: Vec<tasks::Task>,
+    pub breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>,
+    pub debug: Option<Debugging>,
+    /// Bộ nhớ theo nhóm: language server, Claude, còn lại.
+    pub ram: [u64; 3],
+    pub saved: ProjectState,
+}
+
+impl Project {
+    pub fn new(id: u64, saved: ProjectState) -> Self {
+        Self {
+            id,
+            name: saved.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
+            root: saved.root.clone(),
+            profile: saved.profile.clone(),
+            state: State::Asleep,
+            last: Instant::now(),
+            tabs: vec![],
+            tab: 0,
+            expanded: saved.expanded.iter().cloned().collect(),
+            rows: vec![],
+            index: None,
+            git: None,
+            terms: vec![],
+            term: 0,
+            chat: Chat { session: saved.session.clone(), ..Default::default() },
+            servers: HashMap::new(),
+            missing: BTreeMap::new(),
+            diagnostics: BTreeMap::new(),
+            report: None,
+            scanning: false,
+            code: Default::default(),
+            progress: None,
+            tasks: vec![],
+            breakpoints: BTreeMap::new(),
+            debug: None,
+            ram: [0; 3],
+            saved,
+        }
+    }
+
+    /// Hai chữ hiện trên cột dự án.
+    pub fn initials(&self) -> String {
+        let words: Vec<_> = self.name.split(['-', '_', ' ', '.']).filter(|w| !w.is_empty()).collect();
+        let s: String = match words[..] {
+            [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+            [a] => a.chars().take(2).collect(),
+            _ => "?".into(),
+        };
+        s.to_uppercase()
+    }
+
+    pub fn list(&mut self) {
+        fn walk(dir: &Path, depth: usize, open: &BTreeSet<PathBuf>, out: &mut Vec<Row>) {
+            for e in files::list(dir) {
+                let inside = e.is_dir && open.contains(&e.path);
+                let path = e.path.clone();
+                out.push(Row { path: e.path, name: e.name, depth, is_dir: e.is_dir });
+                if inside {
+                    walk(&path, depth + 1, open, out);
+                }
+            }
+        }
+        self.rows.clear();
+        walk(&self.root, 0, &self.expanded, &mut self.rows);
+    }
+
+    pub fn file(&self) -> Option<&FileTab> {
+        match self.tabs.get(self.tab) {
+            Some(Tab::File(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    pub fn find(&mut self, path: &Path) -> Option<&mut FileTab> {
+        self.tabs.iter_mut().find_map(|t| match t {
+            Tab::File(f) if f.path == path => Some(&mut **f),
+            _ => None,
+        })
+    }
+
+    pub fn busy(&self, cx: &App) -> bool {
+        self.chat.busy || self.debug.is_some() || self.scanning || self.code.iter().any(|s| s.running.is_some()) || self.terms.iter().any(|t| !t.1.read(cx).exited && t.1.read(cx).term.busy())
+    }
+
+    pub fn rel<'a>(&self, p: &'a Path) -> &'a Path {
+        p.strip_prefix(&self.root).unwrap_or(p)
+    }
+
+    pub fn problems(&self) -> (usize, usize) {
+        let n = |s| self.diagnostics.values().flat_map(|d| &d.1).filter(|d| d.severity == s).count();
+        (n(1), n(2))
+    }
+}

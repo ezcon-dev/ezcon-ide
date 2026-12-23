@@ -1,0 +1,3 @@
+# Giới hạn luồng biên dịch để không làm tràn RAM khi máy đang mở nhiều ứng dụng.
+[build]
+jobs = 4

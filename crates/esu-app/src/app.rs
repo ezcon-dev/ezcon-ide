@@ -1,0 +1,2087 @@
+//! Toàn bộ thao tác của IDE. Phần vẽ ở `view.rs`.
+use crate::chat::Menu;
+use crate::ext::Market;
+use crate::i18n::{t, tr};
+use crate::language::Doc;
+use crate::project::*;
+use crate::term_view::TermView;
+use crate::ui;
+use esu_core::account::{self, Profile};
+use esu_core::desktop::Link;
+use esu_core::governor::{self, Action as Reclaim, Load, Policy, State};
+use esu_core::search::{self, Query};
+use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState};
+use esu_core::term::{self, Terminal};
+use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, tasks};
+use esu_ext::install::Extensions;
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, RopeExt as _, TextareaState};
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// File chạy và danh tính của nó lúc khởi động, để biết app có bị thay khi đang chạy không.
+static STARTED_FROM: OnceLock<(PathBuf, (u64, u64))> = OnceLock::new();
+
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Gọi một lần khi khởi động.
+pub fn remember_executable() {
+    if let Some((p, id)) = std::env::current_exe().ok().and_then(|p| file_id(&p).map(|id| (p, id))) {
+        let _ = STARTED_FROM.set((p, id));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, Format, Rename, References,
+    Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, SleepProject, RemoveProject,
+    StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
+    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode,
+}
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = esu, no_json)]
+pub struct Do(pub Cmd);
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = esu, no_json)]
+pub struct Switch(pub usize);
+
+/// Tên hiện trong Command Palette và phím tắt giống VS Code.
+pub const COMMANDS: [(Cmd, &str, &str); 58] = [
+    (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
+    (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
+    (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
+    (Cmd::NewFile, "File: Tạo file mới", "cmd-n"),
+    (Cmd::Save, "File: Lưu", "cmd-s"),
+    (Cmd::SaveAll, "File: Lưu tất cả", "cmd-alt-s"),
+    (Cmd::DeleteFile, "File: Chuyển file đang mở vào Thùng rác", ""),
+    (Cmd::CloseTab, "File: Đóng tab", "cmd-w"),
+    (Cmd::NextTab, "Tab kế tiếp", "ctrl-tab"),
+    (Cmd::PrevTab, "Tab trước", "ctrl-shift-tab"),
+    (Cmd::GotoLine, "Đi tới dòng", "ctrl-g"),
+    (Cmd::Symbols, "Đi tới ký hiệu trong file", "cmd-shift-o"),
+    (Cmd::Format, "Định dạng file", "shift-alt-f"),
+    (Cmd::Rename, "Đổi tên ký hiệu", "f2"),
+    (Cmd::References, "Tìm mọi nơi dùng", "shift-f12"),
+    (Cmd::Explorer, "Xem: Explorer", "cmd-shift-e"),
+    (Cmd::Search, "Xem: Tìm trong dự án", "cmd-shift-f"),
+    (Cmd::Git, "Xem: Source Control", "ctrl-shift-g"),
+    (Cmd::Debug, "Xem: Chạy và debug", "cmd-shift-d"),
+    (Cmd::Security, "Xem: Bảo mật", ""),
+    (Cmd::Processes, "Xem: Tiến trình và RAM", ""),
+    (Cmd::Overview, "Xem: Tổng quan mọi dự án", ""),
+    (Cmd::Settings, "Cài đặt", "cmd-,"),
+    (Cmd::ToggleSide, "Xem: Ẩn/hiện thanh bên", "cmd-b"),
+    (Cmd::TogglePanel, "Xem: Ẩn/hiện bảng dưới", "cmd-j"),
+    (Cmd::ToggleChat, "Xem: Ẩn/hiện Claude Code", "cmd-alt-b"),
+    (Cmd::NewTerminal, "Terminal: Mở terminal mới", "ctrl-shift-`"),
+    (Cmd::CloseTerminal, "Terminal: Đóng terminal", ""),
+    (Cmd::RunTask, "Task: Chạy lệnh của dự án", "cmd-shift-b"),
+    (Cmd::ScanCves, "Bảo mật: Quét CVE dự án này", ""),
+    (Cmd::UpdateCves, "Bảo mật: Cập nhật dữ liệu CVE", ""),
+    (Cmd::AskClaudeCves, "Bảo mật: Nhờ Claude phân tích", ""),
+    (Cmd::ScanCode, "Bảo mật: Quét mã nguồn theo OWASP Top 10", ""),
+    (Cmd::ScanSecrets, "Bảo mật: Tìm khoá và mật khẩu bị lộ", ""),
+    (Cmd::NewChat, "Claude: Phiên mới", ""),
+    (Cmd::StopClaude, "Claude: Dừng trả lời", ""),
+    (Cmd::Account, "Claude: Chọn tài khoản cho dự án", ""),
+    (Cmd::NewAccount, "Claude: Đăng nhập tài khoản mới", ""),
+    (Cmd::AccountFolder, "Claude: Kết nối thư mục cấu hình có sẵn", ""),
+    (Cmd::FindAccounts, "Claude: Tìm tài khoản trên máy", ""),
+    (Cmd::OpenInClaude, "Claude: Tiếp tục phiên này trong terminal", ""),
+    (Cmd::OpenInDesktop, "Claude: Tiếp tục phiên này trong Claude Desktop", ""),
+    (Cmd::History, "Claude: Lịch sử phiên", ""),
+    (Cmd::ClaudeMode, "Claude: Đổi chế độ quyền", ""),
+    (Cmd::Extensions, "Xem: Extension", "cmd-shift-x"),
+    (Cmd::InstallExt, "Extension: Cài từ file .esuext", ""),
+    (Cmd::AddMarket, "Extension: Thêm marketplace", ""),
+    (Cmd::Language, "Cài đặt: Đổi ngôn ngữ", ""),
+    (Cmd::Theme, "Cài đặt: Đổi bộ màu", ""),
+    (Cmd::Branch, "Git: Chuyển nhánh", ""),
+    (Cmd::SleepProject, "Dự án: Cho ngủ", ""),
+    (Cmd::RemoveProject, "Dự án: Bỏ khỏi danh sách", ""),
+    (Cmd::RefreshTree, "Explorer: Nạp lại", ""),
+    (Cmd::StartDebug, "Debug: Bắt đầu hoặc chạy tiếp", "f5"),
+    (Cmd::StopDebug, "Debug: Dừng", "shift-f5"),
+    (Cmd::StepOver, "Debug: Bước qua", "f10"),
+    (Cmd::StepIn, "Debug: Bước vào", "f11"),
+    (Cmd::Breakpoint, "Debug: Bật/tắt điểm dừng ở dòng này", "f9"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Explorer,
+    Search,
+    Git,
+    Debug,
+    Security,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Problems,
+    Terminal,
+    Debug,
+}
+
+#[derive(Clone)]
+pub enum Pick {
+    File(PathBuf),
+    Command(Cmd),
+    Account(Option<Profile>),
+    Connect(Profile),
+    Task(tasks::Task),
+    Branch(String),
+    Location(PathBuf, u32, u32),
+    Debug(&'static str, PathBuf),
+    Session(String),
+    Rewind(String),
+    Model(String),
+    ClaudeMode(&'static str),
+    Insert(String),
+    Send(String),
+    Mcp(String, String),
+    Ext(String, String),
+    Language(String),
+    Theme(String),
+    /// Chỉ để xem.
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Pick,
+    Files,
+    Line,
+    Rename,
+    NewFile,
+    Market,
+    NewAccount,
+}
+
+pub struct Palette {
+    pub mode: Mode,
+    pub all: Vec<(SharedString, SharedString, Pick)>,
+    /// Vị trí trong `all` của những mục còn khớp.
+    pub shown: Vec<usize>,
+    pub index: usize,
+    pub scroll: UniformListScrollHandle,
+    before: Option<FocusHandle>,
+}
+
+pub enum Msg {
+    Term(u64, Vec<term::Event>),
+    Agent(agent::Event),
+    Lsp(lsp::Event),
+    Dap(dap::Event),
+    /// Câu hỏi từ MCP server qua `ide.sock`.
+    Ask(Value, std::sync::mpsc::Sender<Value>),
+}
+
+struct Marks(Vec<LineDecoration>);
+
+impl LineDecorationProvider for Marks {
+    fn line_decorations(&self, rows: std::ops::Range<usize>, _: &App) -> Vec<LineDecoration> {
+        self.0.iter().filter(|d| rows.contains(&d.row())).cloned().collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
+pub struct Esu {
+    pub(crate) store: Store,
+    pub policy: Policy,
+    pub layout: Layout,
+    /// Tài khoản đã kết nối.
+    pub profiles: Vec<Profile>,
+    pub sign_ins: std::collections::HashMap<PathBuf, account::SignIn>,
+    pub claude: Option<PathBuf>,
+    pub projects: Vec<Project>,
+    pub active: usize,
+    pub side: Side,
+    pub side_open: bool,
+    pub panel: Panel,
+    pub panel_open: bool,
+    pub chat_open: bool,
+    pub palette: Option<Palette>,
+    pub palette_input: Entity<InputState>,
+    pub search_input: Entity<InputState>,
+    pub search: Query,
+    pub results: Option<Result<search::Results, String>>,
+    pub searching: bool,
+    search_stop: Arc<AtomicBool>,
+    pub commit_input: Entity<TextareaState>,
+    pub chat_input: Entity<TextareaState>,
+    pub message: Option<(String, bool)>,
+    pub shell_ram: u64,
+    pub updating: bool,
+    pub focus: FocusHandle,
+    pub(crate) tx: async_channel::Sender<(u64, Msg)>,
+    pub menu: Option<Menu>,
+    /// Gửi kèm tên file đang mở và đoạn đang chọn cho Claude.
+    pub include_file: bool,
+    pub language: String,
+    pub theme: String,
+    pub cve: CveSettings,
+    /// Chưa cập nhật lại trước lúc này.
+    pub cve_retry: i64,
+    pub new_cves: usize,
+    pub ext: Extensions,
+    pub market: Market,
+    pub ext_input: Entity<InputState>,
+    pub desktop: Link,
+    next: u64,
+    _keep: Vec<Subscription>,
+}
+
+/// Chuyển sự kiện từ luồng nền vào vòng lặp giao diện.
+pub(crate) fn bridge<T: Send + 'static>(to: async_channel::Sender<(u64, Msg)>, id: u64, wrap: impl Fn(T) -> Msg + Send + 'static) -> std::sync::mpsc::Sender<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for e in rx {
+            if to.send_blocking((id, wrap(e))).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+
+/// Terminal có thể in hàng nghìn lần mỗi giây: gom lại, vẽ tối đa ~60 lần.
+fn bridge_term(to: async_channel::Sender<(u64, Msg)>, id: u64, term: u64) -> std::sync::mpsc::Sender<term::Event> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            std::thread::sleep(Duration::from_millis(16));
+            let mut all = vec![first];
+            for e in rx.try_iter() {
+                if e != term::Event::Dirty || !all.contains(&term::Event::Dirty) {
+                    all.push(e);
+                }
+            }
+            if to.send_blocking((id, Msg::Term(term, all))).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+
+/// Dời điểm dừng (đếm từ 1) sau khi sửa; `at` là dòng con trỏ (đếm từ 0) sau khi sửa.
+fn shift(set: &BTreeSet<u32>, at: usize, old: usize, new: usize, blank: bool) -> BTreeSet<u32> {
+    set.iter().map(|l| {
+        let l = *l as usize - 1;
+        let to = if new > old {
+            let start = at.saturating_sub(new - old);
+            if l > start || (l == start && blank) { l + new - old } else { l }
+        } else if l > at {
+            l.saturating_sub(old - new).max(at)
+        } else {
+            l
+        };
+        to as u32 + 1
+    }).collect()
+}
+
+/// Mach-O hoặc ELF; script có quyền chạy thì lldb không debug được.
+fn is_program(p: &Path) -> bool {
+    use std::io::Read;
+    let mut b = [0; 4];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok()
+        && matches!(b, [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0x7f, b'E', b'L', b'F'])
+}
+
+/// Công cụ đi kèm bản đóng gói. Bản chạy từ mã nguồn thì không có.
+fn bundled(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources").join(name)).filter(|f| f.is_file())
+}
+
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+impl Esu {
+    pub fn new(open: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let dir = std::env::var_os("ESU_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| Store::default_dir(&home));
+        let store = Store::open(dir).expect("Không tạo được thư mục dữ liệu của Esu IDE");
+        let saved = store.load();
+        let ext = Extensions::open(store.dir().join("extensions")).expect("Không tạo được thư mục extension của Esu IDE");
+        let (tx, rx) = async_channel::unbounded::<(u64, Msg)>();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok((id, m)) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.on(id, m, window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut n = 0u64;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                n += 1;
+                if this.update_in(cx, |this, window, cx| this.tick(n, window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        crate::link::listen(store.dir(), tx.clone());
+        let line = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let area = |hint: &'static str, submit, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| TextareaState::new(window, cx).placeholder(hint).auto_grow(2, 9).submit_on_enter(submit))
+        };
+        let palette_input = line(t("Gõ để lọc"), window, cx);
+        let search_input = line(t("Tìm trong dự án"), window, cx);
+        let ext_input = line("", window, cx);
+        let commit_input = area(t("Nội dung commit"), false, window, cx);
+        let chat_input = area(t("Hỏi Claude về dự án này"), true, window, cx);
+        let keep = vec![
+            cx.subscribe_in(&palette_input, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => this.filter(cx),
+                InputEvent::PressEnter { .. } => this.accept(window, cx),
+                InputEvent::Blur => {}
+                _ => {}
+            }),
+            cx.subscribe_in(&search_input, window, |this, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Change) {
+                    this.find(cx);
+                }
+            }),
+            cx.subscribe_in(&chat_input, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::PressEnter { shift: false, .. } => this.send_chat(window, cx),
+                InputEvent::Change => this.typed(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&ext_input, window, |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Change) {
+                    this.search_market(window, cx);
+                }
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.persist(cx);
+                async {}
+            }),
+        ];
+        let mut this = Self {
+            profiles: saved.connected(),
+            sign_ins: Default::default(),
+            claude: esu_core::rpc::which("claude"),
+            store,
+            policy: saved.policy,
+            layout: saved.layout,
+            projects: vec![],
+            active: 0,
+            side: Side::Explorer,
+            side_open: true,
+            panel: Panel::Terminal,
+            panel_open: false,
+            chat_open: false,
+            palette: None,
+            palette_input,
+            search_input,
+            search: Query::default(),
+            results: None,
+            searching: false,
+            search_stop: Arc::default(),
+            commit_input,
+            chat_input,
+            message: None,
+            shell_ram: 0,
+            updating: false,
+            focus: cx.focus_handle(),
+            tx,
+            menu: None,
+            include_file: true,
+            language: saved.language,
+            theme: saved.theme,
+            cve: saved.cve,
+            cve_retry: 0,
+            new_cves: 0,
+            ext,
+            market: Market::default(),
+            ext_input,
+            desktop: Link::Off,
+            next: 1,
+            _keep: keep,
+        };
+        for p in saved.projects.into_iter().filter(|p| p.root.is_dir()) {
+            let id = this.id();
+            this.projects.push(Project::new(id, p));
+        }
+        this.active = saved.active.min(this.projects.len().saturating_sub(1));
+        this.apply_look(window, cx);
+        for p in open {
+            this.add(&p, window, cx);
+        }
+        if !this.projects.is_empty() {
+            this.activate(this.active, window, cx);
+        }
+        window.focus(&this.focus, cx);
+        this
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    pub fn cur(&self) -> Option<&Project> {
+        self.projects.get(self.active)
+    }
+
+    pub fn cur_mut(&mut self) -> Option<&mut Project> {
+        self.projects.get_mut(self.active)
+    }
+
+    pub(crate) fn by_id(&mut self, id: u64) -> Option<&mut Project> {
+        self.projects.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        let text = crate::i18n::message(&text.into());
+        self.message = Some((text.clone(), error));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(if error { 12 } else { 5 })).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.message.as_ref().is_some_and(|m| m.0 == text) {
+                    this.message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Khi gói app bị thay lúc đang chạy, macOS không xác minh được chữ ký của tiến trình nữa
+    /// và từ chối mở hộp chọn file mà không báo gì. Trả về `true` sau khi đã nói cho người dùng.
+    pub(crate) fn replaced(&mut self, cx: &mut Context<Self>) -> bool {
+        let old = STARTED_FROM.get().is_some_and(|(path, id)| file_id(path) != Some(*id));
+        if old {
+            self.say(t("Esu IDE vừa được cập nhật. Thoát (⌘Q) rồi mở lại để chọn được file và thư mục."), true, cx);
+        }
+        old
+    }
+
+    /// Hỏi người dùng chọn file hoặc thư mục. Bấm Huỷ thì không làm gì; lỗi thì báo ra.
+    pub(crate) fn choose_paths(
+        &mut self, options: PathPromptOptions, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.replaced(cx) {
+            return;
+        }
+        let r = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let r = r.await;
+            let _ = this.update_in(cx, |this, window, cx| match r {
+                Ok(Ok(Some(paths))) => done(this, paths, window, cx),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => this.say(tr!("Không mở được hộp chọn: {}", format!("{e:#}")), true, cx),
+                Err(_) => this.say(tr!("Không mở được hộp chọn: {}", "macOS"), true, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Làm việc nặng ở luồng nền rồi đưa kết quả về dự án, nếu nó còn mở.
+    pub(crate) fn background<R: Send + 'static>(
+        &self, id: u64, cx: &mut Context<Self>, work: impl FnOnce() -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, usize, R, &mut Context<Self>) + 'static,
+    ) {
+        let t = cx.background_executor().spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(ix) = this.projects.iter().position(|p| p.id == id) {
+                    done(this, ix, r, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ---- Dự án ----
+
+    pub fn add(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(root) = path.canonicalize() else { return self.say(tr!("Không mở được {}", path.display()), true, cx) };
+        if !root.is_dir() {
+            return self.say(t("Hãy chọn một thư mục"), true, cx);
+        }
+        let ix = self.projects.iter().position(|p| p.root == root).unwrap_or_else(|| {
+            let id = self.id();
+            // Theo lựa chọn trong VS Code, nhưng chỉ khi tài khoản đó đã được kết nối.
+            let profile = account::from_vscode(&root).and_then(|p| self.profiles.iter().find(|x| x.config_dir == p.config_dir).cloned());
+            let saved = ProjectState { root, profile, state: State::Asleep, tabs: vec![], active_tab: 0, expanded: vec![], session: None, shared: false, claude: Default::default(), bookmarks: vec![] };
+            self.projects.push(Project::new(id, saved));
+            self.projects.len() - 1
+        });
+        self.activate(ix, window, cx);
+        self.persist(cx);
+    }
+
+    pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.projects.len() {
+            return;
+        }
+        if let Some(p) = self.cur_mut() {
+            p.last = Instant::now();
+        }
+        self.active = ix;
+        (self.results, self.menu) = (None, None);
+        let p = &mut self.projects[ix];
+        p.last = Instant::now();
+        let asleep = p.state == State::Asleep;
+        p.state = State::Awake;
+        if asleep {
+            p.tasks = tasks::detect(&p.root);
+            p.list();
+            let saved = p.saved.clone();
+            for t in &saved.tabs {
+                let draft = t.draft.as_ref().and_then(|d| self.store.load_draft(d));
+                self.open(&t.path, None, draft, window, cx);
+                if let Some(f) = self.projects[ix].find(&t.path) {
+                    f.editor.clone().update(cx, |e, cx| {
+                        let at = t.cursor.min(e.text().len());
+                        e.set_selected_range(at..at, cx);
+                        e.set_scroll_offset(point(px(0.), px(t.scroll)), cx);
+                    });
+                }
+            }
+            let p = &mut self.projects[ix];
+            p.tab = saved.active_tab.min(p.tabs.len().saturating_sub(1));
+        } else {
+            // Vừa nguội: các file đang mở cần lại language server.
+            self.attach_all(ix, cx);
+        }
+        if self.chat_open {
+            self.load_history(cx);
+        }
+        self.refresh_git(cx);
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    /// Ghi mọi thứ cần để mở lại, gồm cả nội dung chưa lưu.
+    fn snapshot(&self, ix: usize, cx: &App) -> ProjectState {
+        let p = &self.projects[ix];
+        if p.state == State::Asleep {
+            return ProjectState { profile: p.profile.clone(), session: p.chat.session.clone(), ..p.saved.clone() };
+        }
+        let mut tabs = vec![];
+        let mut active = 0;
+        for (i, t) in p.tabs.iter().enumerate() {
+            let Tab::File(f) = t else { continue };
+            if i <= p.tab {
+                active = tabs.len();
+            }
+            let e = f.editor.read(cx);
+            let draft = f.dirty.then(|| self.store.save_draft(&f.path, &e.value()).ok()).flatten();
+            tabs.push(TabState { path: f.path.clone(), cursor: e.cursor(), scroll: e.scroll_offset().y.into(), draft });
+        }
+        ProjectState {
+            root: p.root.clone(), profile: p.profile.clone(), state: State::Asleep, tabs, active_tab: active,
+            expanded: p.expanded.iter().cloned().collect(), session: p.chat.session.clone(),
+            shared: p.saved.shared, claude: p.saved.claude.clone(), bookmarks: p.saved.bookmarks.clone(),
+        }
+    }
+
+    pub fn persist(&mut self, cx: &mut Context<Self>) {
+        let projects: Vec<_> = (0..self.projects.len()).map(|i| self.snapshot(i, cx)).collect();
+        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), cve: self.cve, accounts: Some(self.profiles.clone()) };
+        if let Err(e) = self.store.save(&s) {
+            self.say(tr!("Không lưu được trạng thái: {e}"), true, cx);
+        }
+    }
+
+    pub fn sleep(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let saved = self.snapshot(ix, cx);
+        // Bản nháp chưa ghi được ra đĩa thì không được bỏ khỏi RAM.
+        let lost = self.projects[ix].tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty && !saved.tabs.iter().any(|s| s.path == f.path && s.draft.is_some())));
+        if lost {
+            return self.say(t("Chưa cho ngủ được: không ghi được bản nháp ra đĩa"), true, cx);
+        }
+        let old = &self.projects[ix];
+        let fresh = Project::new(old.id, saved);
+        let old = std::mem::replace(&mut self.projects[ix], fresh);
+        self.retire(old, cx);
+        cx.notify();
+    }
+
+    /// Dừng tiến trình có thể mất vài trăm mili giây, nên không làm trên luồng vẽ.
+    fn retire(&self, mut p: Project, cx: &mut Context<Self>) {
+        p.tabs.clear();
+        let gone = (p.chat.agent.take(), std::mem::take(&mut p.servers), p.debug.take().and_then(|d| d.session));
+        cx.background_executor().spawn(async move { drop(gone) }).detach();
+    }
+
+    fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &self.projects[ix];
+        let dirty = p.tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty)) || (p.state == State::Asleep && p.saved.tabs.iter().any(|t| t.draft.is_some()));
+        if dirty {
+            return self.say(t("Dự án còn file chưa lưu. Hãy lưu hoặc đóng chúng trước."), true, cx);
+        }
+        let old = self.projects.remove(ix);
+        self.retire(old, cx);
+        self.active = self.active.min(self.projects.len().saturating_sub(1));
+        self.activate(self.active, window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    // ---- File ----
+
+    pub fn open(&mut self, path: &Path, at: Option<(u32, u32)>, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(p) = self.projects.get_mut(ix) else { return };
+        let found = p.tabs.iter().position(|t| matches!(t, Tab::File(f) if f.path == path));
+        if let Some(i) = found {
+            p.tab = i;
+        } else {
+            let loaded = match files::load(path) {
+                Ok(l) => l,
+                // File đã mất nhưng còn bản nháp thì vẫn mở để cứu nội dung.
+                Err(_) if draft.is_some() => files::Loaded { text: String::new(), plain: false, modified: None },
+                Err(e) => return self.say(format!("{}: {e:#}", path.display()), true, cx),
+            };
+            let language = if loaded.plain { "text" } else { files::language(path) };
+            let dirty = draft.as_ref().is_some_and(|d| *d != loaded.text);
+            let text = draft.unwrap_or(loaded.text);
+            let editor = cx.new(|cx| EditorState::new(window, cx).language(language).soft_wrap(false).default_value(text));
+            let target = path.to_path_buf();
+            let events = cx.subscribe_in(&editor, window, move |this, _, e: &InputEvent, _, cx| {
+                if let InputEvent::Change = e {
+                    this.edited(&target, cx);
+                }
+            });
+            let marks = editor.update(cx, |e, cx| e.create_line_decorations_collection(Rc::new(Marks(vec![])), cx));
+            let lines = editor.read(cx).text().lines_len();
+            let p = &mut self.projects[ix];
+            p.tabs.push(Tab::File(Box::new(FileTab {
+                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, doc: None, sync: None, marks,
+                _events: events,
+            })));
+            p.tab = p.tabs.len() - 1;
+            self.attach(ix, path, cx);
+            self.mark(ix, path, cx);
+            self.ext_event("open", path, window, cx);
+        }
+        if let (Some((l, c)), Some(f)) = (at, self.projects[ix].file()) {
+            f.editor.clone().update(cx, |e, cx| {
+                e.set_cursor_position(lsp_types::Position::new(l, c), window, cx);
+            });
+        }
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    pub fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        match self.cur().and_then(Project::file).map(|f| f.editor.clone()) {
+            Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    pub(crate) fn edited(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let mut moved = vec![];
+        for (ix, p) in self.projects.iter_mut().enumerate() {
+            let Some(f) = p.find(path) else { continue };
+            f.dirty = true;
+            let e = f.editor.read(cx);
+            let (at, lines) = (e.cursor_position().line as usize, e.text().lines_len());
+            let old = std::mem::replace(&mut f.lines, lines);
+            let blank = lines > old && e.text().slice_line(at.saturating_sub(lines - old)).to_string().trim().is_empty();
+            if let Some(d) = f.doc.clone() {
+                d.touch();
+                let editor = f.editor.clone();
+                f.sync = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    cx.update(|cx| d.sync(editor.read(cx).text()));
+                }));
+            }
+            if old != lines && let Some(set) = p.breakpoints.get_mut(path).filter(|s| !s.is_empty()) {
+                *set = shift(set, at, old, lines, blank);
+                moved.push(ix);
+            }
+        }
+        for ix in moved {
+            self.mark(ix, path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Gắn language server cho một file, khởi động nếu dự án chưa có.
+    fn attach(&mut self, ix: usize, path: &Path, cx: &mut Context<Self>) {
+        let tx = self.tx.clone();
+        let p = &mut self.projects[ix];
+        let Some(f) = p.find(path) else { return };
+        if f.doc.is_some() || f.plain {
+            return;
+        }
+        let (language, editor) = (f.language, f.editor.clone());
+        let program = match lsp::availability(language) {
+            lsp::Availability::Unsupported => return,
+            lsp::Availability::Missing { program, install } => {
+                p.missing.entry(program).or_insert_with(|| tr!("Chưa cài {program}. Cài bằng: {install}"));
+                return;
+            }
+            lsp::Availability::Ready { program } => program,
+        };
+        if p.missing.contains_key(program) {
+            return;
+        }
+        let client = match p.servers.get(program) {
+            Some(c) => c.clone(),
+            None => match lsp::Client::start(language, &p.root, bridge(tx, p.id, Msg::Lsp)) {
+                Ok(c) => {
+                    let c = Arc::new(c);
+                    p.servers.insert(program, c.clone());
+                    c
+                }
+                Err(e) => {
+                    p.missing.insert(program, format!("{e:#}"));
+                    return;
+                }
+            },
+        };
+        let doc = Rc::new(Doc::open(client, path.into(), language, &editor.read(cx).value()));
+        if let Some(f) = p.find(path) {
+            f.doc = Some(doc.clone());
+        }
+        let this = cx.weak_entity();
+        editor.update(cx, |e, _| {
+            let l = e.lsp_mut();
+            l.completion_provider = Some(doc.clone());
+            l.hover_provider = Some(doc.clone());
+            l.definition_provider = Some(doc);
+            l.show_document = Some(Rc::new(move |s, window, cx| {
+                let Some(path) = lsp::from_uri(s.uri.as_str()) else { return false };
+                let at = s.selection.map(|r| (r.start.line, r.start.character));
+                let this = this.clone();
+                // Editor đang được cập nhật ở đây, nên mở file ở lượt sau.
+                window.defer(cx, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.open(&path, at, None, window, cx));
+                });
+                true
+            }));
+        });
+    }
+
+    /// Đuôi file có thể vừa được một extension nhận.
+    pub(crate) fn relabel(&mut self, ix: usize) {
+        for t in &mut self.projects[ix].tabs {
+            if let Tab::File(f) = t && !f.plain {
+                f.language = files::language(&f.path);
+            }
+        }
+    }
+
+    pub(crate) fn attach_all(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let paths: Vec<_> = self.projects[ix].tabs.iter().filter_map(|t| if let Tab::File(f) = t { Some(f.path.clone()) } else { None }).collect();
+        for p in paths {
+            self.attach(ix, &p, cx);
+        }
+    }
+
+    fn detach(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let p = &mut self.projects[ix];
+        for t in &mut p.tabs {
+            let Tab::File(f) = t else { continue };
+            f.doc = None;
+            f.sync = None;
+            f.editor.update(cx, |e, _| {
+                let l = e.lsp_mut();
+                (l.completion_provider, l.hover_provider, l.definition_provider, l.show_document) = (None, None, None, None);
+            });
+        }
+        let gone = std::mem::take(&mut p.servers);
+        cx.background_executor().spawn(async move { drop(gone) }).detach();
+    }
+
+    /// Vẽ điểm dừng và dòng đang dừng.
+    fn mark(&mut self, ix: usize, path: &Path, cx: &mut Context<Self>) {
+        let p = &mut self.projects[ix];
+        let stopped = p.debug.as_ref().filter(|d| d.thread.is_some()).and_then(|d| d.frames.first()).filter(|f| f.path.as_deref() == Some(path)).map(|f| f.line);
+        let mut v: Vec<_> = p.breakpoints.get(path).into_iter().flatten()
+            .map(|l| LineDecoration::new(*l as usize - 1).with_background(ui::c(ui::RED).opacity(0.13)).with_gutter_icon(gpui_kit::assets::IconName::CircleDot.path(), ui::c(ui::RED))).collect();
+        if let Some(l) = stopped.filter(|l| *l > 0) {
+            v.push(LineDecoration::new(l as usize - 1).with_background(ui::c(ui::YEL).opacity(0.24)));
+        }
+        if let Some(f) = p.find(path) {
+            f.marks.clone().set_provider(Rc::new(Marks(v)), cx);
+        }
+    }
+
+    fn mark_all(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let paths: Vec<_> = self.projects[ix].tabs.iter().filter_map(|t| if let Tab::File(f) = t { Some(f.path.clone()) } else { None }).collect();
+        for p in paths {
+            self.mark(ix, &p, cx);
+        }
+    }
+
+    pub fn save(&mut self, ix: usize, tab: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let path = match self.projects.get(ix).and_then(|p| p.tabs.get(tab)) {
+            Some(Tab::File(f)) if f.dirty || force => Some(f.path.clone()),
+            _ => None,
+        };
+        let ok = self.write_file(ix, tab, force, window, cx);
+        if let Some(p) = path.filter(|_| ok && ix == self.active) {
+            self.ext_event("save", &p, window, cx);
+        }
+        ok
+    }
+
+    /// Lưu lại sau khi extension sửa file lúc lưu; không bắn sự kiện lần nữa.
+    pub fn save_quietly(&mut self, ix: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_file(ix, tab, false, window, cx);
+    }
+
+    fn write_file(&mut self, ix: usize, tab: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Tab::File(f)) = self.projects.get_mut(ix).and_then(|p| p.tabs.get_mut(tab)) else { return true };
+        if !f.dirty && !force {
+            return true;
+        }
+        let text = f.editor.read(cx).value();
+        let seen = if force { files::modified(&f.path) } else { f.seen };
+        match files::save(&f.path, &text, seen) {
+            Ok(m) => {
+                (f.seen, f.dirty, f.conflict) = (m, false, false);
+                if let Some(d) = &f.doc {
+                    d.sync(f.editor.read(cx).text());
+                    d.client.saved(&d.path);
+                }
+                self.projects[ix].index = None;
+                self.refresh_git(cx);
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                let changed = files::modified(&f.path) != f.seen;
+                let name = f.path.clone();
+                if !changed {
+                    self.say(tr!("Không lưu được {}: {e:#}", name.display()), true, cx);
+                    return false;
+                }
+                f.conflict = true;
+                let r = window.prompt(
+                    PromptLevel::Warning, t("File đã bị sửa từ bên ngoài"),
+                    Some(&tr!("{} có nội dung mới trên đĩa. Ghi đè sẽ mất nội dung đó.", name.display())), &[t("Huỷ"), t("Ghi đè")], cx,
+                );
+                let id = self.projects[ix].id;
+                cx.spawn_in(window, async move |this, cx| {
+                    if r.await == Ok(1) {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            let Some(ix) = this.projects.iter().position(|p| p.id == id) else { return };
+                            if let Some(t) = this.projects[ix].tabs.iter().position(|t| matches!(t, Tab::File(f) if f.path == name)) {
+                                this.save(ix, t, true, window, cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+                false
+            }
+        }
+    }
+
+    pub fn close(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(p) = self.projects.get_mut(ix) else { return };
+        let id = p.id;
+        if let Some(Tab::File(f)) = p.tabs.get(tab)
+            && f.dirty
+        {
+            let path = f.path.clone();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let r = window.prompt(PromptLevel::Warning, &tr!("Lưu thay đổi trong {name}?"), Some(t("Không lưu thì các thay đổi này sẽ mất.")), &[t("Lưu"), t("Huỷ"), t("Không lưu")], cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(a) = r.await else { return };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(ix) = this.projects.iter().position(|p| p.id == id) else { return };
+                    let Some(t) = this.projects[ix].tabs.iter().position(|t| matches!(t, Tab::File(f) if f.path == path)) else { return };
+                    if a == 2 || (a == 0 && this.save(ix, t, false, window, cx)) {
+                        this.drop_tab(ix, t, window, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.drop_tab(ix, tab, window, cx);
+    }
+
+    fn drop_tab(&mut self, ix: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects[ix];
+        if tab < p.tabs.len() {
+            p.tabs.remove(tab);
+            if p.tab > tab || p.tab >= p.tabs.len() {
+                p.tab = p.tab.saturating_sub(1);
+            }
+        }
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    pub fn page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match page {
+            Page::Settings => {
+                self.desktop = crate::link::status();
+                self.check_sign_in(cx);
+            }
+            Page::Extensions => self.search_market(window, cx),
+            Page::Security => self.new_cves = 0,
+            _ => {}
+        }
+        if matches!(page, Page::Settings | Page::Extensions) {
+            self.check_market(window, cx);
+        }
+        let overview = page == Page::Overview;
+        if let Some(p) = self.cur_mut() {
+            p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Page(x) if *x == page)).unwrap_or_else(|| {
+                p.tabs.push(Tab::Page(page));
+                p.tabs.len() - 1
+            });
+        }
+        if overview {
+            self.load_progress(cx);
+        }
+        cx.notify();
+    }
+
+    fn load_progress(&mut self, cx: &mut Context<Self>) {
+        for p in &self.projects {
+            let root = p.root.clone();
+            self.background(p.id, cx, move || (progress::collect(&root, now()).ok(), git::status(&root).ok()), |this, ix, (r, g), _| {
+                this.projects[ix].progress = r;
+                this.projects[ix].git = g;
+            });
+        }
+    }
+
+    pub fn toggle_dir(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(p) = self.cur_mut() {
+            if !p.expanded.remove(&path) {
+                p.expanded.insert(path);
+            }
+            p.list();
+            cx.notify();
+        }
+    }
+
+    // ---- Git ----
+
+    pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return };
+        let root = p.root.clone();
+        self.background(p.id, cx, move || git::status(&root).ok(), |this, ix, s, cx| {
+            if this.projects[ix].git != s {
+                this.projects[ix].git = s;
+                this.reload_diffs(ix, cx);
+            }
+        });
+    }
+
+    fn reload_diffs(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let p = &self.projects[ix];
+        for t in &p.tabs {
+            let Tab::Diff(d) = t else { continue };
+            let (root, path, staged) = (p.root.clone(), d.path.clone(), d.staged);
+            self.background(p.id, cx, move || (git::diff(&root, &path, staged), path), move |this, ix, (r, path), _| {
+                let found = this.projects[ix].tabs.iter_mut().find_map(|t| match t {
+                    Tab::Diff(d) if d.path == path && d.staged == staged => Some(d),
+                    _ => None,
+                });
+                if let (Some(d), Ok(h)) = (found, r) {
+                    d.hunks = h;
+                }
+            });
+        }
+    }
+
+    pub fn show_diff(&mut self, path: PathBuf, staged: bool, cx: &mut Context<Self>) {
+        let Some(p) = self.cur_mut() else { return };
+        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.path == path && d.staged == staged)).unwrap_or_else(|| {
+            p.tabs.push(Tab::Diff(DiffTab { path, staged, hunks: vec![] }));
+            p.tabs.len() - 1
+        });
+        self.reload_diffs(self.active, cx);
+        cx.notify();
+    }
+
+    /// Chạy một lệnh git rồi nạp lại trạng thái, kể cả khi lệnh lỗi.
+    pub fn git(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&Path) -> anyhow::Result<()> + Send + 'static) {
+        let Some(p) = self.cur() else { return };
+        let root = p.root.clone();
+        self.background(p.id, cx, move || f(&root), |this, ix, r, cx| {
+            if let Err(e) = r {
+                this.say(format!("Git: {e:#}"), true, cx);
+            }
+            this.reload_diffs(ix, cx);
+            this.refresh_git(cx);
+        });
+    }
+
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.commit_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return self.say(t("Hãy nhập nội dung commit"), true, cx);
+        }
+        if !self.cur().and_then(|p| p.git.as_ref()).is_some_and(|g| g.files.iter().any(git::Change::staged)) {
+            return self.say(t("Chưa có thay đổi nào được stage"), true, cx);
+        }
+        let Some(p) = self.cur() else { return };
+        let (root, id) = (p.root.clone(), p.id);
+        let job = cx.background_executor().spawn(async move { git::commit(&root, &text) });
+        cx.spawn_in(window, async move |this, cx| {
+            let r = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match r {
+                    Ok(()) => {
+                        this.commit_input.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.say(t("Đã commit"), false, cx);
+                    }
+                    Err(e) => this.say(format!("Git: {e:#}"), true, cx),
+                }
+                if let Some(ix) = this.projects.iter().position(|p| p.id == id) {
+                    this.reload_diffs(ix, cx);
+                }
+                this.refresh_git(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn discard(&mut self, hunk: git::Hunk, window: &mut Window, cx: &mut Context<Self>) {
+        let r = window.prompt(PromptLevel::Warning, t("Bỏ đoạn thay đổi này?"), Some(t("Đoạn này sẽ trở lại như trong git, không hoàn tác được.")), &[t("Huỷ"), t("Bỏ thay đổi")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if r.await == Ok(1) {
+                let _ = this.update(cx, |this, cx| this.git(cx, move |root| git::discard_hunk(root, &hunk)));
+            }
+        })
+        .detach();
+    }
+
+    // ---- Tìm kiếm ----
+
+    pub fn find(&mut self, cx: &mut Context<Self>) {
+        self.search_stop.store(true, Ordering::Relaxed);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.search_stop = stop.clone();
+        self.search.text = self.search_input.read(cx).value().to_string();
+        let Some(p) = self.cur() else { return };
+        if self.search.text.chars().count() < 2 {
+            self.results = None;
+            self.searching = false;
+            cx.notify();
+            return;
+        }
+        let (root, q, flag, id) = (p.root.clone(), self.search.clone(), stop.clone(), p.id);
+        self.searching = true;
+        let t = cx.background_executor().spawn(async move { search::run(&root, &q, &flag).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |this, cx| {
+                if !stop.load(Ordering::Relaxed) && this.cur().is_some_and(|p| p.id == id) {
+                    this.results = Some(r);
+                    this.searching = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---- Terminal ----
+
+    pub fn terminal(&mut self, command: Option<&str>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let term = self.id();
+        let tx = self.tx.clone();
+        let Some(p) = self.cur_mut() else { return };
+        match Terminal::start(&p.root, command, 100, 12, bridge_term(tx, p.id, term)) {
+            Ok(t) => {
+                let v = cx.new(|cx| TermView::new(t, title.into(), cx));
+                window.focus(&v.focus_handle(cx), cx);
+                p.terms.push((term, v));
+                p.term = p.terms.len() - 1;
+                (self.panel, self.panel_open) = (Panel::Terminal, true);
+            }
+            Err(e) => self.say(tr!("Không mở được terminal: {e}"), true, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn close_terminal(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(p) = self.cur_mut()
+            && i < p.terms.len()
+        {
+            p.terms.remove(i);
+            p.term = p.term.min(p.terms.len().saturating_sub(1));
+            if p.terms.is_empty() {
+                self.panel_open = false;
+            }
+            cx.notify();
+        }
+    }
+
+    // ---- Bảo mật ----
+
+    pub fn scan(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.cur_mut() else { return };
+        if std::mem::replace(&mut p.scanning, true) {
+            return;
+        }
+        let (root, id) = (p.root.clone(), p.id);
+        let work = move || security::CVE.find().and_then(|e| security::scan(&e, &root)).map_err(|e| format!("{e:#}"));
+        self.background(id, cx, work, move |this, ix, r, _| {
+            if let Ok(r) = &r {
+                this.fresh_cves(id, r);
+            }
+            this.projects[ix].report = Some(r);
+            this.projects[ix].scanning = false;
+        });
+        cx.notify();
+    }
+
+    pub fn ask_cves(&mut self, only: Option<usize>, cx: &mut Context<Self>) {
+        let Some(Some(Ok(r))) = self.cur().map(|p| &p.report) else {
+            return self.say(t("Hãy quét CVE trước"), true, cx);
+        };
+        let items: Vec<_> = match only {
+            Some(i) => r.findings.get(i).into_iter().collect(),
+            // Danh sách đã xếp: đang bị khai thác trước, rồi theo mức độ.
+            None => r.findings.iter().filter(|f| f.exploited.is_some() || f.level >= security::Level::High).take(15).collect(),
+        };
+        if items.is_empty() {
+            return self.say(t("Không có lỗ hổng mức cao để phân tích"), false, cx);
+        }
+        let prompt = security::prompt(&items);
+        self.ask(prompt, cx);
+    }
+
+    /// Quét mã nguồn, kết quả hiện ở trang riêng. Đang quét thì dừng.
+    pub fn scan_code(&mut self, kind: codescan::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let own = bundled(match kind { codescan::Kind::Owasp => "owasp-scan.sh", codescan::Kind::Secrets => "gitleaks/gitleaks" });
+        if own.is_none() && esu_core::rpc::which(kind.program()).is_none() {
+            return self.offer_install(kind.program(), window, cx);
+        }
+        self.page(Page::Code(kind), window, cx);
+        let Some(p) = self.cur_mut() else { return };
+        if p.code[kind as usize].running.take().is_some() {
+            return cx.notify();
+        }
+        let stop = codescan::Stop::default();
+        let (flag, mine) = (stop.0.clone(), stop.0.clone());
+        p.code[kind as usize].running = Some(stop);
+        let (root, id) = (p.root.clone(), p.id);
+        let work = move || codescan::scan(kind, &root, own.as_deref(), &flag).map_err(|e| format!("{e:#}"));
+        self.background(id, cx, work, move |this, ix, r, _| {
+            let s = &mut this.projects[ix].code[kind as usize];
+            // Đã dừng, hoặc một lượt mới hơn đang chạy: giữ kết quả cũ.
+            if s.running.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, &mine)) {
+                *s = CodeScan { report: Some(r), ..CodeScan::default() };
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn ask_code(&mut self, kind: codescan::Kind, only: Option<usize>, cx: &mut Context<Self>) {
+        let Some(Some(Ok(r))) = self.cur().map(|p| &p.code[kind as usize].report) else { return };
+        let items: Vec<_> = match only {
+            Some(i) => r.issues.get(i).into_iter().collect(),
+            None => r.issues.iter().take(20).collect(),
+        };
+        if !items.is_empty() {
+            let prompt = codescan::prompt(kind, &items);
+            self.ask(prompt, cx);
+        }
+    }
+
+    /// Bản chạy từ mã nguồn không có công cụ đi kèm: hỏi rồi mới cài.
+    fn offer_install(&mut self, program: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let install = format!("brew install {program}");
+        let a = window.prompt(PromptLevel::Info, &tr!("Chưa cài {program}"), Some(&tr!("IDE sẽ chạy lệnh này trong terminal:\n{install}\n\nCài xong, hãy bấm quét lại.")), &[t("Huỷ"), t("Cài")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if a.await != Ok(1) { return }
+            let _ = this.update_in(cx, |this, window, cx| this.terminal(Some(&install), &install, window, cx));
+        })
+        .detach();
+    }
+
+    // ---- Debug ----
+
+    pub fn toggle_breakpoint(&mut self, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(f) = self.cur().and_then(Project::file) else { return };
+        let (path, line) = (f.path.clone(), f.editor.read(cx).cursor_position().line + 1);
+        let p = &mut self.projects[ix];
+        let set = p.breakpoints.entry(path.clone()).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        let lines: Vec<u32> = set.iter().copied().collect();
+        if let Some(s) = p.debug.as_ref().and_then(|d| d.session.clone()) {
+            let (id, at) = (p.id, path.clone());
+            self.background(id, cx, move || s.set_breakpoints(&at, &lines), |this, _, r, cx| {
+                if let Err(e) = r {
+                    this.say(tr!("Điểm dừng: {e:#}"), true, cx);
+                }
+            });
+        }
+        self.mark(ix, &path, cx);
+        cx.notify();
+    }
+
+    fn debug_targets(&self) -> Vec<(SharedString, SharedString, Pick)> {
+        let Some(p) = self.cur() else { return vec![] };
+        let mut out = vec![];
+        if let Some(f) = p.file().filter(|f| f.language == "python") {
+            out.push((p.rel(&f.path).display().to_string().into(), t("Python, file đang mở").into(), Pick::Debug("python", f.path.clone())));
+        }
+        for (dir, lang) in [("target/debug", "rust"), (".build/debug", "swift"), ("build", "cpp"), ("bin", "cpp"), ("", "cpp")] {
+            for e in files::list(&p.root.join(dir)).into_iter().filter(|e| !e.is_dir && !e.name.contains('.')) {
+                if is_program(&e.path) {
+                    out.push((e.name.into(), format!("{}, lldb", if dir.is_empty() { t("thư mục gốc") } else { dir }).into(), Pick::Debug(lang, e.path)));
+                }
+            }
+        }
+        out
+    }
+
+    fn start_debug(&mut self, language: &'static str, target: PathBuf, cx: &mut Context<Self>) {
+        let tx = self.tx.clone();
+        let Some(p) = self.cur_mut() else { return };
+        let launch = match dap::launch(language, &target, &p.root) {
+            Ok(l) => l,
+            Err(e) => return self.say(format!("{e:#}"), true, cx),
+        };
+        p.debug = Some(Debugging { session: None, thread: None, reason: t("Đang khởi động").into(), frames: vec![], variables: vec![], output: String::new() });
+        let bps: Vec<_> = p.breakpoints.iter().filter(|b| !b.1.is_empty()).map(|(p, l)| (p.clone(), l.iter().copied().collect())).collect();
+        let (root, id) = (p.root.clone(), p.id);
+        (self.side, self.side_open, self.panel, self.panel_open) = (Side::Debug, true, Panel::Debug, true);
+        let events = bridge(tx, id, Msg::Dap);
+        self.background(id, cx, move || dap::Session::start(&launch, &root, &bps, events), |this, ix, r, cx| match r {
+            Ok(s) => {
+                let s = Arc::new(s);
+                match &mut this.projects[ix].debug {
+                    Some(d) => {
+                        d.session = Some(s);
+                        if d.thread.is_none() {
+                            d.reason = t("Đang chạy").into();
+                        } else {
+                            this.inspect(ix, 0, cx);
+                        }
+                    }
+                    // Người dùng đã bấm dừng, hoặc chương trình đã chạy xong.
+                    None => cx.background_executor().spawn(async move { drop(s) }).detach(),
+                }
+            }
+            Err(e) => {
+                this.projects[ix].debug = None;
+                this.say(format!("Debug: {e:#}"), true, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Nạp ngăn xếp và biến của một khung.
+    pub fn inspect(&mut self, ix: usize, frame: usize, cx: &mut Context<Self>) {
+        let p = &self.projects[ix];
+        let Some(d) = &p.debug else { return };
+        let (Some(s), Some(t)) = (d.session.clone(), d.thread) else { return };
+        let work = move || -> anyhow::Result<_> {
+            let frames = s.stack(t)?;
+            let mut vars = vec![];
+            if let Some(f) = frames.get(frame) {
+                for scope in s.scopes(f.id)? {
+                    let r = scope.reference;
+                    // Thanh ghi và biến toàn cục rất nhiều: chỉ nạp khi bấm mở.
+                    let open = !matches!(scope.name.as_str(), "Registers" | "Globals");
+                    vars.push((0, scope));
+                    if !open {
+                        continue;
+                    }
+                    vars.extend(s.variables(r)?.into_iter().map(|v| (1, v)));
+                }
+            }
+            Ok((frames, vars))
+        };
+        self.background(p.id, cx, work, move |this, ix, r, cx| {
+            let Some(d) = &mut this.projects[ix].debug else { return };
+            match r {
+                Ok((frames, vars)) => {
+                    (d.frames, d.variables) = (frames, vars);
+                    this.mark_all(ix, cx);
+                }
+                Err(e) => this.say(format!("Debug: {e:#}"), true, cx),
+            }
+        });
+    }
+
+    /// Mở hoặc gập một biến có phần bên trong.
+    pub fn expand_variable(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(p) = self.cur_mut() else { return };
+        let id = p.id;
+        let Some(d) = &mut p.debug else { return };
+        let Some((depth, v)) = d.variables.get(i).cloned() else { return };
+        let end = d.variables[i + 1..].iter().position(|x| x.0 <= depth).map_or(d.variables.len(), |n| i + 1 + n);
+        if end > i + 1 {
+            d.variables.drain(i + 1..end);
+            cx.notify();
+            return;
+        }
+        let (Some(s), r) = (d.session.clone(), v.reference) else { return };
+        self.background(id, cx, move || s.variables(r).unwrap_or_default(), move |this, ix, vars, _| {
+            if let Some(d) = &mut this.projects[ix].debug
+                && d.variables.get(i).is_some_and(|x| x.1.reference == r)
+            {
+                d.variables.splice(i + 1..i + 1, vars.into_iter().map(|v| (depth + 1, v)));
+            }
+        });
+    }
+
+    pub fn step(&mut self, command: &'static str, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return };
+        let Some(d) = &p.debug else { return };
+        let (Some(s), Some(t)) = (d.session.clone(), d.thread) else { return };
+        self.background(p.id, cx, move || s.step(command, t), |this, _, r, cx| {
+            if let Err(e) = r {
+                this.say(format!("Debug: {e:#}"), true, cx);
+            }
+        });
+    }
+
+    fn stop_debug(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(d) = self.projects[ix].debug.take() {
+            cx.background_executor().spawn(async move { drop(d.session) }).detach();
+            self.mark_all(ix, cx);
+            cx.notify();
+        }
+    }
+
+    // ---- Sự kiện từ nền ----
+
+    fn on(&mut self, id: u64, m: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        let m = match m {
+            Msg::Ask(v, back) => {
+                let _ = back.send(self.on_ask(&v, window, cx));
+                return;
+            }
+            m => m,
+        };
+        let Some(ix) = self.projects.iter().position(|p| p.id == id) else { return };
+        let shown = ix == self.active;
+        let p = &mut self.projects[ix];
+        match m {
+            Msg::Term(term, events) => {
+                let Some(view) = p.terms.iter().find(|t| t.0 == term).map(|t| t.1.clone()) else { return };
+                for e in events {
+                    match e {
+                        term::Event::Dirty => {}
+                        term::Event::Title(_) => {}
+                        term::Event::Copy(t) => cx.write_to_clipboard(ClipboardItem::new_string(t)),
+                        term::Event::Exited => view.update(cx, |v, _| v.exited = true),
+                    }
+                }
+                // Terminal không hiện thì khỏi chụp lại màn hình.
+                if shown && self.panel_open && self.panel == Panel::Terminal {
+                    view.update(cx, |v, cx| v.refresh(cx));
+                }
+                let p = &mut self.projects[ix];
+                if view.read(cx).exited {
+                    p.terms.retain(|t| t.0 != term);
+                    p.term = p.term.min(p.terms.len().saturating_sub(1));
+                    if p.terms.is_empty() && shown && self.panel == Panel::Terminal {
+                        self.panel_open = false;
+                        self.focus_tab(window, cx);
+                    }
+                    cx.notify();
+                }
+            }
+            Msg::Agent(e) => self.on_agent(ix, e, window, cx),
+            Msg::Ask(..) => {}
+            Msg::Lsp(lsp::Event::Diagnostics { path, items }) => {
+                let list = items.as_array().into_iter().flatten().map(|d| Diagnostic {
+                    line: d["range"]["start"]["line"].as_u64().unwrap_or(0) as u32,
+                    column: d["range"]["start"]["character"].as_u64().unwrap_or(0) as u32,
+                    severity: d["severity"].as_u64().unwrap_or(1),
+                    message: d["message"].as_str().unwrap_or("").chars().take(1000).collect(),
+                }).collect::<Vec<_>>();
+                if let Some(f) = p.find(&path) {
+                    let parsed: Vec<lsp_types::Diagnostic> = serde_json::from_value(items.clone()).unwrap_or_default();
+                    f.editor.clone().update(cx, |e, cx| {
+                        let text = e.text().clone();
+                        if let Some(d) = e.diagnostics_mut() {
+                            d.reset(&text);
+                            d.extend(parsed);
+                        }
+                        cx.notify();
+                    });
+                }
+                if list.is_empty() {
+                    p.diagnostics.remove(&path);
+                } else {
+                    p.diagnostics.insert(path, (items, list));
+                }
+                cx.notify();
+            }
+            Msg::Lsp(lsp::Event::Ready { .. }) => {}
+            Msg::Lsp(lsp::Event::Exited { program }) => {
+                // Server do IDE tự dừng thì đã không còn trong `servers`.
+                if p.servers.remove(program).is_some() {
+                    p.missing.insert(program, tr!("{program} đã dừng bất thường"));
+                    self.say(tr!("{program} đã dừng bất thường"), true, cx);
+                }
+            }
+            Msg::Dap(e) => {
+                let Some(d) = &mut p.debug else { return };
+                match e {
+                    dap::Event::Output(s) => {
+                        d.output += &s;
+                        if d.output.len() > 200_000 {
+                            let cut = d.output.floor_char_boundary(100_000);
+                            d.output.drain(..cut);
+                        }
+                    }
+                    dap::Event::Continued => {
+                        (d.thread, d.reason) = (None, t("Đang chạy").into());
+                        self.mark_all(ix, cx);
+                    }
+                    dap::Event::Stopped { thread, reason } => {
+                        (d.thread, d.reason) = (Some(thread), reason);
+                        self.after_stop(ix, window, cx);
+                    }
+                    dap::Event::Exited => {
+                        self.stop_debug(ix, cx);
+                        self.say(t("Phiên debug đã kết thúc"), false, cx);
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Nhảy tới dòng đang dừng khi đã có ngăn xếp.
+    fn after_stop(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.inspect(ix, 0, cx);
+        let id = self.projects[ix].id;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(p) = this.cur().filter(|p| p.id == id) else { return };
+                let at = p.debug.as_ref().and_then(|d| d.frames.first()).and_then(|f| Some((f.path.clone()?, f.line)));
+                if let Some((path, line)) = at.filter(|a| a.1 > 0 && a.0.exists()) {
+                    this.open(&path, Some((line - 1, 0)), None, window, cx);
+                    this.mark_all(this.active, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Nạp lại file đã đổi trên đĩa; có sửa dở thì chỉ báo, không đè.
+    pub(crate) fn check_disk(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for t in &mut self.projects[ix].tabs {
+            let Tab::File(f) = t else { continue };
+            let m = files::modified(&f.path);
+            if m.is_none() || m == f.seen {
+                continue;
+            }
+            if f.dirty {
+                f.conflict = true;
+            } else if let Ok(l) = files::load(&f.path) {
+                f.seen = l.modified;
+                f.lines = l.text.split('\n').count();
+                f.editor.update(cx, |e, cx| {
+                    let (at, scroll) = (e.cursor(), e.scroll_offset());
+                    e.set_value(l.text, window, cx);
+                    let mut at = at.min(e.text().len());
+                    while !e.text().is_char_boundary(at) { at -= 1 }
+                    e.set_selected_range(at..at, cx);
+                    e.set_scroll_offset(scroll, cx);
+                });
+                if let Some(d) = &f.doc {
+                    d.touch();
+                    d.sync(f.editor.read(cx).text());
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() && !self.projects.is_empty() {
+            self.check_disk(self.active, window, cx);
+            self.refresh_git(cx);
+        }
+        if n % 8 == 0 {
+            self.persist(cx);
+        }
+        // Đợi IDE mở xong rồi mới tải; sau đó theo đúng số giờ đã chọn.
+        if n >= 15 && self.cve.auto && now() - self.cve.updated >= i64::from(self.cve.hours) * 3600 && now() >= self.cve_retry {
+            self.update_cves(true, window, cx);
+        }
+        // Bản mới của extension và engine: lúc mở, rồi mỗi 6 giờ.
+        if n % 5400 == 15 && !self.ext.registries().is_empty() {
+            self.check_market(window, cx);
+        }
+        // Đo ở luồng nền: duyệt cây tiến trình tốn vài mili giây.
+        let jobs: Vec<_> = self.projects.iter().map(|p| {
+            let lsp: Vec<i32> = p.servers.values().map(|s| s.pid()).collect();
+            let agents: Vec<i32> = p.chat.agent.iter().map(|a| a.pid()).collect();
+            let other: Vec<i32> = p.terms.iter().map(|t| t.1.read(cx).term.pid()).chain(p.debug.iter().filter_map(|d| Some(d.session.as_ref()?.pid()))).collect();
+            (p.id, [lsp, agents, other])
+        }).collect();
+        let t = cx.background_executor().spawn(async move {
+            let shell = process::footprint(std::process::id() as i32).unwrap_or(0);
+            let all: Vec<_> = jobs.into_iter().map(|(id, g)| (id, g.map(|v| v.into_iter().map(process::tree_footprint).sum::<u64>()))).collect();
+            (shell, all)
+        });
+        cx.spawn(async move |this, cx| {
+            let (shell, all) = t.await;
+            let _ = this.update(cx, |this, cx| {
+                this.shell_ram = shell;
+                for (id, ram) in all {
+                    if let Some(p) = this.by_id(id) {
+                        p.ram = ram;
+                    }
+                }
+                this.reclaim(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reclaim(&mut self, cx: &mut Context<Self>) {
+        let loads: Vec<_> = self.projects.iter().enumerate().map(|(i, p)| Load {
+            state: p.state, idle: p.last.elapsed(), active: i == self.active, busy: p.busy(cx),
+            language_servers: p.ram[0], idle_agents: if p.chat.busy { 0 } else { p.ram[1] }, other: p.ram[2],
+        }).collect();
+        for a in governor::plan(self.shell_ram, &loads, &self.policy) {
+            match a {
+                Reclaim::StopLanguageServers(i) => {
+                    self.detach(i, cx);
+                    self.projects[i].state = State::Cool;
+                }
+                Reclaim::StopIdleAgents(i) => {
+                    let gone = self.projects[i].chat.agent.take();
+                    cx.background_executor().spawn(async move { drop(gone) }).detach();
+                }
+                Reclaim::Sleep(i) => self.sleep(i, cx),
+            }
+        }
+    }
+
+    pub fn total_ram(&self) -> u64 {
+        self.shell_ram + self.projects.iter().flat_map(|p| p.ram).sum::<u64>()
+    }
+
+    // ---- Bảng chọn ----
+
+    pub fn pick(&mut self, mode: Mode, hint: &str, all: Vec<(SharedString, SharedString, Pick)>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.palette.take().map_or_else(|| window.focused(cx), |p| p.before);
+        let shown = (0..all.len()).collect();
+        self.palette = Some(Palette { mode, all, shown, index: 0, scroll: UniformListScrollHandle::new(), before });
+        let hint = SharedString::from(hint.to_string());
+        self.palette_input.update(cx, |i, cx| {
+            i.set_placeholder(hint, window, cx);
+            i.set_value("", window, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let q = self.palette_input.read(cx).value();
+        let Some(p) = &mut self.palette else { return };
+        let mut v: Vec<(i32, usize)> = p.all.iter().enumerate().filter_map(|(i, a)| Some((search::fuzzy(&q, &a.0)?, i))).collect();
+        if !q.trim().is_empty() {
+            v.sort_by_key(|x| std::cmp::Reverse(x.0));
+        }
+        p.shown = v.into_iter().map(|x| x.1).collect();
+        p.index = 0;
+        p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn move_pick(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.palette
+            && !p.shown.is_empty()
+        {
+            p.index = (p.index as isize + by).rem_euclid(p.shown.len() as isize) as usize;
+            p.scroll.scroll_to_item(p.index, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.palette.take() {
+            match p.before {
+                Some(f) => window.focus(&f, cx),
+                None => self.focus_tab(window, cx),
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.palette else { return };
+        let text = self.palette_input.read(cx).value().trim().to_string();
+        let mode = p.mode;
+        let pick = p.shown.get(p.index).map(|i| p.all[*i].2.clone());
+        self.dismiss(window, cx);
+        match mode {
+            Mode::Line => {
+                let mut n = text.split([':', ',']).map(|x| x.trim().parse::<u32>().ok());
+                if let (Some(l), Some(f)) = (n.next().flatten().filter(|l| *l > 0), self.cur().and_then(Project::file)) {
+                    let c = n.next().flatten().unwrap_or(1).max(1) - 1;
+                    f.editor.clone().update(cx, |e, cx| e.set_cursor_position(lsp_types::Position::new(l - 1, c), window, cx));
+                }
+            }
+            Mode::Rename => self.rename(text, window, cx),
+            Mode::NewFile => self.create(&text, window, cx),
+            Mode::Market if !text.is_empty() => self.add_market(text, window, cx),
+            Mode::Market => {}
+            Mode::NewAccount if !text.is_empty() => self.new_account(&text, window, cx),
+            Mode::NewAccount => {}
+            Mode::Pick | Mode::Files => match pick {
+                Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
+                Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
+                Some(Pick::Command(c)) => self.run(c, window, cx),
+                Some(Pick::Account(a)) => self.set_profile(a, cx),
+                Some(Pick::Connect(p)) => self.connect_account(p, cx),
+                Some(Pick::Task(t)) => self.terminal(Some(&t.command), &t.label, window, cx),
+                Some(Pick::Branch(b)) => self.git(cx, move |r| git::switch(r, &b)),
+                Some(Pick::Debug(l, t)) => self.start_debug(l, t, cx),
+                Some(Pick::Session(s)) => self.new_chat(Some(s), cx),
+                Some(Pick::Rewind(u)) => self.rewind(u, cx),
+                Some(Pick::Model(m)) => self.set_model(m, cx),
+                Some(Pick::ClaudeMode(m)) => self.set_mode(m, cx),
+                Some(Pick::Insert(x)) => self.insert_chat(&x, window, cx),
+                Some(Pick::Send(x)) => drop(self.ask(x, cx)),
+                Some(Pick::Mcp(n, s)) => self.mcp(n, &s, window, cx),
+                Some(Pick::Ext(e, c)) => self.run_ext(&e, &c, window, cx),
+                Some(Pick::Language(l)) => {
+                    self.language = l;
+                    self.apply_look(window, cx);
+                    self.persist(cx);
+                }
+                Some(Pick::Theme(x)) => {
+                    self.theme = x;
+                    self.apply_look(window, cx);
+                    self.persist(cx);
+                }
+                Some(Pick::None) | None => {}
+            },
+        }
+    }
+
+    fn create(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur_mut() else { return };
+        let inside = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if name.is_empty() || !inside {
+            return self.say(t("Tên file phải nằm trong dự án"), true, cx);
+        }
+        let path = p.root.join(name);
+        let r = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::File::create_new(&path));
+        match r {
+            Ok(_) => {
+                for a in path.ancestors().skip(1).take_while(|a| *a != p.root) {
+                    p.expanded.insert(a.into());
+                }
+                p.index = None;
+                p.list();
+                self.open(&path, None, None, window, cx);
+            }
+            Err(e) => self.say(tr!("Không tạo được {name}: {e}"), true, cx),
+        }
+    }
+
+    // ---- Lệnh LSP ----
+
+    fn lsp(&mut self, method: &'static str, extra: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static) {
+        let Some(f) = self.cur().and_then(Project::file) else { return };
+        let Some(d) = f.doc.clone() else { return self.say(t("File này chưa có language server"), true, cx) };
+        let e = f.editor.read(cx);
+        d.sync(e.text());
+        let mut params = json!({"textDocument":{"uri":lsp::uri(&f.path)},"position":e.cursor_position()});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            params[k] = v.clone();
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        d.client.request(method, params, move |r| drop(tx.send_blocking(r)));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(r) = rx.recv().await else { return };
+            let _ = this.update_in(cx, |this, window, cx| match r {
+                Ok(v) => done(this, v, window, cx),
+                Err(e) => this.say(format!("{e:#}"), true, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Áp các sửa đổi của LSP lên file: qua editor nếu đang mở, để còn hoàn tác được.
+    fn apply(&mut self, path: &Path, edits: Vec<lsp_types::TextEdit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(path, None, None, window, cx);
+        let ix = self.active;
+        let Some(editor) = self.projects[ix].find(path).map(|f| f.editor.clone()) else { return };
+        editor.update(cx, |e, cx| e.apply_lsp_edits(&edits, window, cx));
+    }
+
+    fn rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if name.is_empty() {
+            return;
+        }
+        self.lsp("textDocument/rename", json!({"newName": name}), window, cx, |this, v, window, cx| {
+            let Ok(w) = serde_json::from_value::<lsp_types::WorkspaceEdit>(v) else { return this.say(t("Không đổi tên được ở đây"), true, cx) };
+            let mut all: Vec<(PathBuf, Vec<lsp_types::TextEdit>)> = vec![];
+            for (u, e) in w.changes.into_iter().flatten() {
+                all.extend(lsp::from_uri(u.as_str()).map(|p| (p, e)));
+            }
+            if let Some(lsp_types::DocumentChanges::Edits(d)) = w.document_changes {
+                for d in d {
+                    let e = d.edits.into_iter().map(|e| match e {
+                        lsp_types::OneOf::Left(e) => e,
+                        lsp_types::OneOf::Right(a) => a.text_edit,
+                    }).collect();
+                    all.extend(lsp::from_uri(d.text_document.uri.as_str()).map(|p| (p, e)));
+                }
+            }
+            let (back, n) = (this.cur().and_then(Project::file).map(|f| f.path.clone()), all.len());
+            for (p, e) in all {
+                this.apply(&p, e, window, cx);
+            }
+            if let Some(b) = back {
+                this.open(&b, None, None, window, cx);
+            }
+            this.say(tr!("Đã đổi tên trong {n} file, chưa lưu"), false, cx);
+        });
+    }
+
+    // ---- Lệnh ----
+
+    pub fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        let show = |this: &mut Self, s: Side| {
+            this.side_open = !(this.side_open && this.side == s && s == Side::Explorer) || this.side != s;
+            this.side = s;
+        };
+        match cmd {
+            Cmd::Commands => {
+                let mut all: Vec<_> = COMMANDS.iter().map(|(c, n, k)| (t(n).into(), pretty(k).into(), Pick::Command(*c))).collect();
+                all.extend(self.ext_commands().into_iter().map(|(e, c, n)| (n.into(), "".into(), Pick::Ext(e, c))));
+                self.pick(Mode::Pick, t("Gõ tên lệnh"), all, window, cx);
+            }
+            Cmd::QuickOpen => self.quick_open(window, cx),
+            Cmd::OpenFolder => {
+                let options = PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some(t("Thêm dự án").into()) };
+                self.choose_paths(options, window, cx, |this, paths, window, cx| paths.iter().for_each(|p| this.add(p, window, cx)));
+            }
+            Cmd::NewFile => self.pick(Mode::NewFile, t("Đường dẫn file mới, vd. src/a.rs"), vec![], window, cx),
+            Cmd::Save => {
+                if let Some(t) = self.cur().map(|p| p.tab) {
+                    self.save(self.active, t, false, window, cx);
+                }
+            }
+            Cmd::SaveAll => {
+                for t in 0..self.cur().map_or(0, |p| p.tabs.len()) {
+                    self.save(self.active, t, false, window, cx);
+                }
+            }
+            Cmd::DeleteFile => self.trash(window, cx),
+            Cmd::CloseTab => {
+                if let Some(t) = self.cur().map(|p| p.tab) {
+                    self.close(t, window, cx);
+                }
+            }
+            Cmd::NextTab | Cmd::PrevTab => {
+                if let Some(p) = self.cur_mut().filter(|p| !p.tabs.is_empty()) {
+                    let n = p.tabs.len();
+                    p.tab = if cmd == Cmd::NextTab { (p.tab + 1) % n } else { (p.tab + n - 1) % n };
+                }
+                self.focus_tab(window, cx);
+            }
+            Cmd::GotoLine => self.pick(Mode::Line, t("Dòng, hoặc dòng:cột"), vec![], window, cx),
+            Cmd::Rename => self.pick(Mode::Rename, t("Tên mới"), vec![], window, cx),
+            Cmd::Symbols => self.lsp("textDocument/documentSymbol", json!({}), window, cx, |this, v, window, cx| {
+                let Some(path) = this.cur().and_then(Project::file).map(|f| f.path.clone()) else { return };
+                let mut out = vec![];
+                fn add(v: &Value, depth: usize, path: &Path, out: &mut Vec<(SharedString, SharedString, Pick)>) {
+                    for s in v.as_array().into_iter().flatten() {
+                        let r = if s["selectionRange"].is_object() { &s["selectionRange"] } else { &s["location"]["range"] };
+                        let at = |k: &str| r["start"][k].as_u64().unwrap_or(0) as u32;
+                        let l = at("line");
+                        out.push((format!("{}{}", "  ".repeat(depth), s["name"].as_str().unwrap_or("")).into(), tr!("dòng {}", l + 1).into(), Pick::Location(path.into(), l, at("character"))));
+                        add(&s["children"], depth + 1, path, out);
+                    }
+                }
+                add(&v, 0, &path, &mut out);
+                this.pick(Mode::Pick, t("Ký hiệu trong file"), out, window, cx);
+            }),
+            Cmd::References => self.lsp("textDocument/references", json!({"context":{"includeDeclaration":true}}), window, cx, |this, v, window, cx| {
+                let Some(p) = this.cur() else { return };
+                let out: Vec<_> = v.as_array().into_iter().flatten().filter_map(|l| {
+                    let path = lsp::from_uri(l["uri"].as_str()?)?;
+                    let at = |k: &str| l["range"]["start"][k].as_u64().unwrap_or(0) as u32;
+                    let (line, col) = (at("line"), at("character"));
+                    Some((format!("{}:{}", p.rel(&path).display(), line + 1).into(), "".into(), Pick::Location(path, line, col)))
+                }).collect();
+                this.pick(Mode::Pick, t("Mọi nơi dùng"), out, window, cx);
+            }),
+            Cmd::Format => self.lsp("textDocument/formatting", json!({"options":{"tabSize":4,"insertSpaces":true}}), window, cx, |this, v, window, cx| {
+                let edits: Vec<lsp_types::TextEdit> = serde_json::from_value(v).unwrap_or_default();
+                if let Some(path) = this.cur().and_then(Project::file).map(|f| f.path.clone()).filter(|_| !edits.is_empty()) {
+                    this.apply(&path, edits, window, cx);
+                }
+            }),
+            Cmd::Explorer => show(self, Side::Explorer),
+            Cmd::Search => {
+                (self.side, self.side_open) = (Side::Search, true);
+                self.search_input.update(cx, |i, cx| i.focus(window, cx));
+            }
+            Cmd::Git => {
+                show(self, Side::Git);
+                self.refresh_git(cx);
+            }
+            Cmd::Debug => show(self, Side::Debug),
+            Cmd::Security => {
+                show(self, Side::Security);
+                self.page(Page::Security, window, cx);
+                if self.cur().is_some_and(|p| p.report.is_none()) {
+                    self.scan(cx);
+                }
+            }
+            Cmd::Processes => self.page(Page::Processes, window, cx),
+            Cmd::Overview => self.page(Page::Overview, window, cx),
+            Cmd::Settings => self.page(Page::Settings, window, cx),
+            Cmd::ToggleSide => self.side_open = !self.side_open,
+            Cmd::TogglePanel => {
+                self.panel_open = !self.panel_open;
+                if self.panel_open && self.panel == Panel::Terminal {
+                    match self.cur().and_then(|p| p.terms.get(p.term)).map(|t| t.1.clone()) {
+                        Some(t) => {
+                            window.focus(&t.focus_handle(cx), cx);
+                            t.update(cx, |t, cx| t.refresh(cx));
+                        }
+                        None => self.terminal(None, "zsh", window, cx),
+                    }
+                } else if !self.panel_open {
+                    self.focus_tab(window, cx);
+                }
+            }
+            Cmd::ToggleChat => {
+                self.chat_open = !self.chat_open;
+                if self.chat_open {
+                    self.load_history(cx);
+                    self.chat_input.update(cx, |i, cx| i.focus(window, cx));
+                } else {
+                    self.focus_tab(window, cx);
+                }
+            }
+            Cmd::NewTerminal => self.terminal(None, "zsh", window, cx),
+            Cmd::CloseTerminal => {
+                if let Some(t) = self.cur().map(|p| p.term) {
+                    self.close_terminal(t, cx);
+                }
+            }
+            Cmd::RunTask => {
+                let all: Vec<_> = self.cur().into_iter().flat_map(|p| tasks::detect(&p.root)).map(|t| (t.label.clone().into(), t.command.clone().into(), Pick::Task(t))).collect();
+                if all.is_empty() {
+                    return self.say(t("Dự án này chưa khai báo lệnh nào"), false, cx);
+                }
+                self.pick(Mode::Pick, t("Chọn lệnh để chạy"), all, window, cx);
+            }
+            Cmd::ScanCves => {
+                self.page(Page::Security, window, cx);
+                self.scan(cx);
+            }
+            Cmd::UpdateCves => self.update_cves(false, window, cx),
+            Cmd::AskClaudeCves => self.ask_cves(None, cx),
+            Cmd::ScanCode => self.scan_code(codescan::Kind::Owasp, window, cx),
+            Cmd::ScanSecrets => self.scan_code(codescan::Kind::Secrets, window, cx),
+            Cmd::NewChat => self.new_chat(None, cx),
+            Cmd::History => self.act(crate::chat::Act::History, window, cx),
+            Cmd::ClaudeMode => self.act(crate::chat::Act::Mode, window, cx),
+            Cmd::OpenInDesktop => self.open_in_desktop(window, cx),
+            Cmd::Extensions => self.page(Page::Extensions, window, cx),
+            Cmd::InstallExt => self.install_file(window, cx),
+            Cmd::AddMarket => self.pick(Mode::Market, "https://…", vec![], window, cx),
+            Cmd::Language => {
+                let mut all: Vec<_> = vec![(t("Theo ngôn ngữ của máy").into(), "".into(), Pick::Language(String::new()))];
+                all.extend(self.languages().into_iter().map(|(c, n)| (n.into(), c.clone().into(), Pick::Language(c))));
+                self.pick(Mode::Pick, t("Ngôn ngữ giao diện"), all, window, cx);
+            }
+            Cmd::Theme => {
+                let all = self.themes().into_iter().map(|n| (n.clone().into(), "".into(), Pick::Theme(n))).collect();
+                self.pick(Mode::Pick, t("Bộ màu"), all, window, cx);
+            }
+            Cmd::StopClaude => {
+                if let Some(a) = self.cur_mut().and_then(|p| p.chat.agent.as_mut()) {
+                    let _ = a.interrupt();
+                }
+            }
+            Cmd::Account => {
+                let mut all: Vec<_> = self.profiles.iter().map(|p| (p.name.clone().into(), p.config_dir.display().to_string().into(), Pick::Account(Some(p.clone())))).collect();
+                all.push((t("Không dùng Claude").into(), "".into(), Pick::Account(None)));
+                for (name, c) in [(t("Đăng nhập tài khoản mới…"), Cmd::NewAccount), (t("Kết nối thư mục có sẵn…"), Cmd::AccountFolder), (t("Tìm trên máy này…"), Cmd::FindAccounts)] {
+                    all.push((name.into(), "".into(), Pick::Command(c)));
+                }
+                self.pick(Mode::Pick, t("Tài khoản Claude cho dự án này"), all, window, cx);
+            }
+            Cmd::NewAccount => self.pick(Mode::NewAccount, t("Đặt tên cho tài khoản, vd. congty"), vec![], window, cx),
+            Cmd::AccountFolder => self.choose_account_dir(window, cx),
+            Cmd::FindAccounts => self.find_accounts(window, cx),
+            Cmd::OpenInClaude => {
+                let Some(p) = self.cur() else { return };
+                let (Some(s), Some(a)) = (p.chat.session.clone(), p.profile.clone()) else { return self.say(t("Chưa có phiên Claude nào"), true, cx) };
+                let c = format!("CLAUDE_CONFIG_DIR={} claude --resume {}", tasks::quote(&a.config_dir.display().to_string()), tasks::quote(&s));
+                self.terminal(Some(&c), "claude", window, cx);
+            }
+            Cmd::Branch => {
+                let all = self.cur().and_then(|p| git::branches(&p.root).ok()).unwrap_or_default();
+                let all = all.into_iter().map(|b| (b.clone().into(), "".into(), Pick::Branch(b))).collect();
+                self.pick(Mode::Pick, t("Chuyển sang nhánh"), all, window, cx);
+            }
+            Cmd::SleepProject => {
+                if !self.projects.is_empty() {
+                    self.sleep(self.active, cx);
+                }
+            }
+            Cmd::RemoveProject => {
+                if !self.projects.is_empty() {
+                    self.remove(self.active, window, cx);
+                }
+            }
+            Cmd::RefreshTree => {
+                if let Some(p) = self.cur_mut() {
+                    p.index = None;
+                    p.list();
+                }
+            }
+            Cmd::StartDebug => match self.cur().and_then(|p| p.debug.as_ref()) {
+                Some(d) if d.thread.is_some() => self.step("continue", cx),
+                Some(_) => {}
+                None => {
+                    let all = self.debug_targets();
+                    if all.is_empty() {
+                        return self.say(t("Chưa thấy chương trình để debug. Hãy build trước, hoặc mở một file Python."), true, cx);
+                    }
+                    self.pick(Mode::Pick, t("Chọn chương trình để debug"), all, window, cx);
+                }
+            },
+            Cmd::StopDebug => {
+                if !self.projects.is_empty() {
+                    self.stop_debug(self.active, cx);
+                }
+            }
+            Cmd::StepOver => self.step("next", cx),
+            Cmd::StepIn => self.step("stepIn", cx),
+            Cmd::StepOut => self.step("stepOut", cx),
+            Cmd::Breakpoint => self.toggle_breakpoint(cx),
+            Cmd::Dismiss if self.menu.is_some() => self.menu = None,
+            Cmd::Dismiss => self.dismiss(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return self.run(Cmd::OpenFolder, window, cx) };
+        let (root, id) = (p.root.clone(), p.id);
+        let fill = |root: &Path, v: &[String]| v.iter().map(|f| (f.clone().into(), "".into(), Pick::File(root.join(f)))).collect();
+        if let Some(v) = p.index.clone() {
+            let all = fill(&root, &v);
+            return self.pick(Mode::Files, t("Tên file"), all, window, cx);
+        }
+        self.pick(Mode::Files, t("Đang đọc danh sách file"), vec![], window, cx);
+        let r2 = root.clone();
+        let job = cx.background_executor().spawn(async move {
+            files::walk(&r2, 100_000).into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let v = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let all = fill(&root, &v);
+                if let Some(p) = this.by_id(id) {
+                    p.index = Some(Rc::new(v));
+                }
+                if let Some(p) = this.palette.as_mut().filter(|p| p.mode == Mode::Files) {
+                    p.all = all;
+                    this.palette_input.update(cx, |i, cx| i.set_placeholder(t("Tên file"), window, cx));
+                    this.filter(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(p) = self.cur() else { return };
+        let (Some(f), tab) = (p.file(), p.tab) else { return };
+        let path = f.path.clone();
+        let r = window.prompt(PromptLevel::Warning, &tr!("Chuyển {} vào Thùng rác?", p.rel(&path).display()), None, &[t("Huỷ"), t("Chuyển")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if r.await != Ok(1) {
+                return;
+            }
+            // Finder giữ được chỗ cũ để người dùng khôi phục.
+            let script = format!("tell application \"Finder\" to delete POSIX file {:?}", path.display().to_string());
+            let ok = std::process::Command::new("osascript").args(["-e", &script]).output().is_ok_and(|o| o.status.success());
+            let _ = this.update_in(cx, |this, window, cx| {
+                if ok {
+                    this.drop_tab(ix, tab, window, cx);
+                    this.run(Cmd::RefreshTree, window, cx);
+                } else {
+                    this.say(t("Không chuyển được vào Thùng rác"), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// `cmd-shift-p` thành `⇧⌘P`.
+pub fn pretty(keys: &str) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<_> = keys.split('-').collect();
+    let (key, mods) = parts.split_last().unwrap();
+    let mut out: String = ["ctrl", "alt", "shift", "cmd"].iter().zip(['⌃', '⌥', '⇧', '⌘']).filter(|(m, _)| mods.contains(m)).map(|x| x.1).collect();
+    out += &if *key == "tab" { "⇥".into() } else { key.to_uppercase() };
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shift;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn breakpoints_follow_text() {
+        let s = |v: &[u32]| v.iter().copied().collect::<BTreeSet<u32>>();
+        // Enter ở đầu dòng 11: chữ của dòng 11 xuống dòng 12.
+        assert_eq!(shift(&s(&[4, 11, 13]), 11, 16, 17, true), s(&[4, 12, 14]));
+        // Enter ở cuối dòng 11: điểm dừng ở dòng 11 đứng yên.
+        assert_eq!(shift(&s(&[4, 11, 13]), 11, 16, 17, false), s(&[4, 11, 14]));
+        // Xoá 3 dòng, con trỏ về dòng 5: các điểm nằm trong đoạn xoá dồn về đó.
+        assert_eq!(shift(&s(&[2, 6, 7, 12]), 4, 16, 13, false), s(&[2, 5, 9]));
+    }
+}

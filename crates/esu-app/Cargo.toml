@@ -1,0 +1,33 @@
+[package]
+name = "esu-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "esu"
+path = "src/main.rs"
+
+[dependencies]
+esu-core.workspace = true
+esu-ext.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-channel = "2"
+lsp-types = { version = "0.97", features = ["proposed"] }
+# runtime_shaders: không cần cài Metal Toolchain của Xcode để biên dịch.
+gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+gpui-kit = { workspace = true, features = [
+  "gpui-pre", "component", "assets",
+  "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-css",
+  "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript",
+  "tree-sitter-kotlin", "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-php",
+  "tree-sitter-proto", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-sql",
+  "tree-sitter-swift", "tree-sitter-toml", "tree-sitter-tsx", "tree-sitter-typescript",
+  "tree-sitter-yaml",
+] }
+
+[features]
+# Điều khiển và chụp màn hình app thật khi kiểm thử. Không bật trong bản phát hành.
+driver = ["gpui-kit/driver-in-release"]

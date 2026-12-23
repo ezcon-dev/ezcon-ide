@@ -1,0 +1,21 @@
+[package]
+name = "esu-ext"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+esu-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek = "3"
+sha2 = "0.11"
+base64 = "0.22"
+ureq = "3.6"
+# Trình thông dịch: nhỏ, không giữ RAM giữa các lần gọi. Extension không cần tốc độ của JIT.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+wat = "1"

@@ -1,0 +1,16 @@
+{
+  "id": "esu.markdown-tools",
+  "name": "Markdown Tools",
+  "version": "1.0.0",
+  "description": "Mục lục, dọn khoảng trắng khi lưu và báo cáo TODO",
+  "api": 1,
+  "main": "markdown_tools.wasm",
+  "permissions": { "read": true, "write": true },
+  "contributes": {
+    "commands": [
+      { "id": "toc", "title": "Chèn mục lục" },
+      { "id": "todo", "title": "Báo cáo TODO của dự án" }
+    ]
+  },
+  "events": ["save"]
+}
