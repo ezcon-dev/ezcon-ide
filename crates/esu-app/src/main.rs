@@ -1,6 +1,7 @@
 extern crate gpui_kit as gpui;
 
 mod accounts;
+mod agents;
 mod app;
 mod chat;
 mod chat_view;

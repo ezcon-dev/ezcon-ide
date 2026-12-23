@@ -54,8 +54,14 @@ impl Drop for Stop {
     }
 }
 
+/// Công cụ quét chép nguyên đoạn code vào kết quả, có khi cắt giữa một chữ có dấu hoặc gặp file
+/// không phải UTF-8. Thay phần hỏng, không bỏ cả kết quả.
+fn json(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_str(&String::from_utf8_lossy(bytes))
+}
+
 fn semgrep(bytes: &[u8]) -> Result<Report> {
-    let v: Value = serde_json::from_slice(bytes).context("Semgrep trả về kết quả hỏng")?;
+    let v: Value = json(bytes).context("Semgrep trả về kết quả hỏng")?;
     let all = v["results"].as_array().context("Semgrep trả về kết quả hỏng")?;
     let mut issues: Vec<Issue> = all.iter().map(|r| {
         let (x, m) = (&r["extra"], &r["extra"]["metadata"]);
@@ -98,7 +104,7 @@ fn ignored(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Không giữ lại nội dung khoá, kể cả bản đã che.
 fn gitleaks(bytes: &[u8], root: &Path) -> Result<Report> {
-    let v: Value = serde_json::from_slice(bytes).context("Gitleaks trả về kết quả hỏng")?;
+    let v: Value = json(bytes).context("Gitleaks trả về kết quả hỏng")?;
     let all = v.as_array().context("Gitleaks trả về kết quả hỏng")?;
     let mut issues: Vec<Issue> = all.iter().map(|r| {
         let s = |k: &str| r[k].as_str().unwrap_or_default();
@@ -110,7 +116,12 @@ fn gitleaks(bytes: &[u8], root: &Path) -> Result<Report> {
     }).collect();
     let mut files: Vec<_> = issues.iter().map(|i| i.file.clone()).collect();
     files.dedup();
-    let safe = ignored(root, &files);
+    // Mỗi kho con có `.gitignore` riêng. Kho đứng sau nằm sâu hơn nên được xét trước.
+    let mut safe = vec![];
+    for d in crate::git::find(root).iter().rev() {
+        let mine: Vec<PathBuf> = files.extract_if(.., |f| f.starts_with(d)).map(|f| f.strip_prefix(d).unwrap().to_path_buf()).collect();
+        if !mine.is_empty() { safe.extend(ignored(&root.join(d), &mine).into_iter().map(|f| d.join(f))) }
+    }
     for i in issues.iter_mut().filter(|i| safe.contains(&i.file)) {
         i.level = Level::Low;
     }
@@ -200,6 +211,9 @@ mod tests {
         assert_eq!((i.level, i.rule.as_str(), i.message.as_str(), i.owasp.as_deref(), i.line), (Level::High, "tainted sql", "a b", Some("A05:2025 - Injection"), 7));
         assert!(prompt(Kind::Owasp, &[i]).contains("a.py:7 | A05:2025 - Injection"));
         assert!(semgrep(b"{}").is_err());
+        // Chữ "ế" bị cắt còn hai byte.
+        let cut = [&br#"{"results":[{"check_id":"a","path":"a.ts","start":{"line":3,"col":1},"extra":{"message":"m","severity":"ERROR","lines":"x "#[..], b"\xe1\xba", br#""}}]}"#].concat();
+        assert_eq!(semgrep(&cut).unwrap().issues[0].line, 3);
     }
 
     #[test]

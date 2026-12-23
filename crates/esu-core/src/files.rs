@@ -8,7 +8,7 @@ pub const PLAIN_ABOVE: u64 = 2 * 1024 * 1024;
 /// Trên mức này không mở, để một file không làm tràn RAM.
 pub const REFUSE_ABOVE: u64 = 64 * 1024 * 1024;
 /// Luôn bỏ qua khi liệt kê đệ quy, kể cả khi dự án không có .gitignore.
-const HEAVY: [&str; 8] =
+pub(crate) const HEAVY: [&str; 8] =
     ["node_modules", "target", "build", "dist", ".git", ".dart_tool", "Pods", ".next"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

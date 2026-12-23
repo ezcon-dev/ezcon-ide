@@ -30,6 +30,12 @@ pub struct ProjectState {
     /// Phiên Claude gần nhất, để mở lại bằng `--resume`.
     #[serde(default)]
     pub session: Option<String>,
+    /// Các tab Claude đang mở, theo thứ tự, gồm cả `session`.
+    #[serde(default)]
+    pub chats: Vec<String>,
+    /// Kho git đang chọn, tính từ thư mục dự án.
+    #[serde(default)]
+    pub repo: PathBuf,
     /// Cho Claude Desktop đọc dự án này qua MCP. Mặc định tắt.
     #[serde(default)]
     pub shared: bool,
@@ -191,6 +197,8 @@ mod tests {
             active_tab: 0,
             expanded: vec![],
             session: Some("s1".into()),
+            chats: vec!["s1".into()],
+            repo: "api".into(),
             shared: true,
             claude: ClaudeOptions { effort: Some("low".into()), ..Default::default() },
             bookmarks: vec!["b".into()],

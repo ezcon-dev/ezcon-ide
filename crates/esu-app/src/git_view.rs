@@ -83,7 +83,7 @@ impl Esu {
         }
         let p = self.cur_mut().unwrap();
         p.commit = Some((id.clone(), None));
-        let (root, project) = (p.root.clone(), p.id);
+        let (root, project) = (p.repo_root(), p.id);
         self.background(project, cx, move || (git::detail(&root, &id).map_err(|e| format!("{e:#}")), id), |this, ix, (r, id), _| {
             if let Some(c) = this.projects[ix].commit.as_mut().filter(|c| c.0 == id) {
                 c.1 = Some(r);
@@ -115,10 +115,40 @@ impl Esu {
         let r = window.prompt(PromptLevel::Info, &tr!("Gộp {name} vào {into}?"), Some(t("Kết quả hiện trong terminal. Nếu có xung đột, các file đó hiện dấu ! trong danh sách thay đổi.")), &[t("Huỷ"), t("Gộp")], cx);
         cx.spawn_in(window, async move |this, cx| {
             if r.await == Ok(1) {
-                let _ = this.update_in(cx, |this, window, cx| this.terminal(Some(&format!("git merge --no-edit {}", tasks::quote(&name))), "git merge", window, cx));
+                let _ = this.update_in(cx, |this, window, cx| { let c = this.git_line(&format!("merge --no-edit {}", tasks::quote(&name))); this.terminal(Some(&c), "git merge", window, cx) });
             }
         })
         .detach();
+    }
+
+    /// Lệnh git cho terminal, chạy trong kho đang chọn dù terminal mở ở thư mục dự án.
+    fn git_line(&self, args: &str) -> String {
+        match self.cur().map(|p| &p.repo).filter(|r| !r.as_os_str().is_empty()) {
+            Some(r) => format!("git -C {} {args}", tasks::quote(&r.display().to_string())),
+            None => format!("git {args}"),
+        }
+    }
+
+    /// Danh sách kho khi dự án có nhiều kho, hoặc kho duy nhất nằm ở thư mục con.
+    fn repo_list(&self, cx: &mut Cx) -> Option<AnyElement> {
+        let p = self.cur()?;
+        if p.repos.len() < 2 && p.repo.as_os_str().is_empty() { return None }
+        let n = p.repos.len();
+        let list = uniform_list("repos", n, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            let Some(p) = this.cur() else { return vec![] };
+            range.filter_map(|i| {
+                let r = p.repos.get(i)?;
+                let (dir, s) = (r.dir.clone(), &r.status);
+                let name = if dir.as_os_str().is_empty() { p.name.clone() } else { dir.display().to_string() };
+                let on = r.dir == p.repo;
+                Some(row(("repo", i), on).role(Role::ListBoxOption).aria_label(name.clone()).on_click(cx.listener(move |this, _, _, cx| this.select_repo(dir.clone(), cx)))
+                    .child(icon(I::FolderGit2, 14., if on { ACC } else { MUT })).child(div().flex_1().min_w_0().truncate().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
+                    .child(faint(format!("{} {}", s.branch, sync(s.ahead, s.behind)).trim().to_string()).flex_none().max_w(px(110.)))
+                    .when(!s.files.is_empty(), |d| d.child(div().flex_none().px(px(5.)).rounded(px(7.)).bg(c(0x3a4048)).text_size(px(10.)).child(s.files.len().to_string()))))
+            }).collect()
+        })).track_scroll(&self.repo_scroll).size_full();
+        Some(div().flex_none().flex().flex_col().pb(px(8.)).child(note(tr!("KHO ({n})")).py(px(2.)).font_weight(FontWeight::SEMIBOLD).text_size(px(11.)))
+            .child(div().h(px(ROW * (n as f32).min(8.))).child(list)).into_any_element())
     }
 
     pub fn git_side(&mut self, cx: &mut Cx) -> AnyElement {
@@ -128,11 +158,11 @@ impl Esu {
                 .child(div().px(px(14.)).child(button("git-init", t("Khởi tạo kho git"), false).on_click(cx.listener(|this, _, w, cx| this.terminal(Some("git init -b main"), "git init", w, cx))))).into_any_element();
         };
         let history = p.history.clone().unwrap_or_default();
-        let run = |id: &'static str, i: I, label: &'static str, command: &'static str, cx: &mut Cx| icon_button(id, i, label).on_click(cx.listener(move |this, _, w, cx| this.terminal(Some(command), command, w, cx)));
+        let run = |id: &'static str, i: I, label: &'static str, command: &'static str, cx: &mut Cx| icon_button(id, i, label).on_click(cx.listener(move |this, _, w, cx| { let c = this.git_line(command); this.terminal(Some(&c), &format!("git {command}"), w, cx) }));
         let head = div().flex_none().flex().items_center().justify_between().pr(px(8.)).child(heading("SOURCE CONTROL")).child(div().flex()
-            .child(run("git-fetch", I::CloudDownload, "Fetch", "git fetch --all", cx))
-            .child(run("git-pull", I::ArrowDownToLine, "Pull", "git pull --ff-only", cx))
-            .child(run("git-push", I::ArrowUpFromLine, "Push", "git push", cx)));
+            .child(run("git-fetch", I::CloudDownload, "Fetch", "fetch --all", cx))
+            .child(run("git-pull", I::ArrowDownToLine, "Pull", "pull --ff-only", cx))
+            .child(run("git-push", I::ArrowUpFromLine, "Push", "push", cx)));
         let fold = |id: &'static str, i: usize, label: String, open: bool, cx: &mut Cx| {
             div().h(px(28.)).flex_none().flex().items_center().pr(px(8.)).border_t_1().border_color(c(LINE))
                 .child(div().id(id).role(Role::Button).aria_label(label.clone()).flex_1().min_w_0().h_full().pl(px(8.)).flex().items_center().gap(px(4.)).cursor_pointer().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUT)).hover(|s| s.text_color(c(INK)))
@@ -142,9 +172,9 @@ impl Esu {
         let [branches_open, graph_open] = self.git_open;
         let locals = history.refs.iter().filter(|r| r.kind == RefKind::Local).count();
         let state = format!("{}{}", g.branch, if g.files.is_empty() { t(", không có thay đổi") } else { "" });
-        div().size_full().flex().flex_col().overflow_hidden().child(head)
+        div().size_full().flex().flex_col().overflow_hidden().child(head).children(self.repo_list(cx))
             .child(div().flex_none().px(px(12.)).flex().flex_col().gap(px(6.)).child(Textarea::new(&self.commit_input))
-                .child(button("commit", tr!("Commit vào {}", g.branch), true).on_click(cx.listener(|this, _, w, cx| this.commit(w, cx)))))
+                .child(button("commit", tr!("Commit vào {}", if p.repo.as_os_str().is_empty() { g.branch.clone() } else { format!("{}: {}", name_of(&p.repo), g.branch) }), true).on_click(cx.listener(|this, _, w, cx| this.commit(w, cx)))))
             .child(note(format!("{state}  {}", sync(g.ahead, g.behind))).flex_none())
             .when(!g.files.is_empty(), |d| d.child(self.changes(&g, cx)))
             .child(fold("fold-branches", 0, tr!("NHÁNH ({locals})"), branches_open, cx)

@@ -27,13 +27,50 @@ pub enum Event {
     /// `lines`: số dòng của kết quả trước khi cắt bớt.
     ToolResult { id: String, text: String, error: bool, lines: usize, touches: Vec<Touch> },
     /// `always`: các quy tắc Claude Code đề nghị lưu cho dự án này.
-    Permission { id: String, tool: String, detail: String, input: Value, always: Value },
+    /// `agent` rỗng khi chính Claude hỏi.
+    Permission { id: String, agent: String, tool: String, detail: String, input: Value, always: Value },
     /// Trả lời của một lệnh gửi bằng `control`.
     Control { id: String, result: Result<Value, String> },
     Mode(String),
     Compacted,
     Done { error: Option<String>, cost: f64 },
     Exited { detail: String },
+    /// Claude vừa sinh một agent, hoặc gọi tiếp agent cũ.
+    Task(Task),
+    /// Việc agent đang làm, một dòng.
+    TaskNow { id: String, text: String },
+    TaskState { id: String, state: TaskState },
+    /// Lời và các bước của agent; `call` là lần gọi công cụ đã sinh ra nó.
+    Sub { id: String, call: String, events: Vec<Event> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub call: String,
+    /// Agent đã sinh ra nó; rỗng khi chính Claude sinh ra.
+    pub parent: String,
+    /// Loại agent, vd. `Explore`.
+    pub kind: String,
+    pub about: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+fn task_state(s: &Value) -> Option<TaskState> {
+    Some(match s.as_str()? {
+        "running" => TaskState::Running,
+        "completed" => TaskState::Done,
+        "failed" => TaskState::Failed,
+        "killed" | "stopped" | "cancelled" => TaskState::Stopped,
+        _ => return None,
+    })
 }
 
 pub struct Agent {
@@ -222,16 +259,36 @@ fn result_text(v: &Value) -> (String, usize) {
 
 /// Dùng chung cho luồng trực tiếp và file lịch sử.
 pub fn parse(v: &Value) -> Vec<Event> {
-    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    // Tin của subagent không thuộc hội thoại chính.
+    // Tin của agent con không thuộc hội thoại chính.
+    if let (Some(call), Some("assistant" | "user")) = (v["parent_tool_use_id"].as_str(), v["type"].as_str()) {
+        let events = steps(v);
+        return if events.is_empty() { vec![] } else { vec![Event::Sub { id: v["agent_id"].as_str().unwrap_or_default().into(), call: call.into(), events }] };
+    }
     if v["parent_tool_use_id"].is_string() || v["isSidechain"] == true {
         return vec![];
     }
+    body(v)
+}
+
+/// Lời và các bước trong một dòng của agent con.
+pub fn steps(v: &Value) -> Vec<Event> {
+    body(v).into_iter().filter(|e| matches!(e, Event::Text(_) | Event::Thinking(_) | Event::Tool { .. } | Event::ToolResult { .. })).collect()
+}
+
+fn body(v: &Value) -> Vec<Event> {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     match v["type"].as_str() {
         Some("system") => match v["subtype"].as_str() {
             Some("init") => vec![Event::Started { session: s(&v["session_id"]), model: s(&v["model"]) }],
             Some("status") if v["permissionMode"].is_string() => vec![Event::Mode(s(&v["permissionMode"]))],
             Some("compact_boundary") => vec![Event::Compacted],
+            // Lệnh chạy nền cũng là "task"; ở đây chỉ lấy agent.
+            Some("task_started") if v["task_type"].as_str().is_none_or(|t| ["agent", "teammate", "workflow"].iter().any(|k| t.contains(k))) => vec![Event::Task(Task {
+                id: s(&v["task_id"]), call: s(&v["tool_use_id"]), parent: s(&v["parent_task_id"]), kind: s(&v["subagent_type"]), about: s(&v["description"]),
+            })],
+            Some("task_progress") => vec![Event::TaskNow { id: s(&v["task_id"]), text: s(&v["description"]) }],
+            Some("task_updated") => task_state(&v["patch"]["status"]).map(|state| Event::TaskState { id: s(&v["task_id"]), state }).into_iter().collect(),
+            Some("task_notification") => task_state(&v["status"]).map(|state| Event::TaskState { id: s(&v["task_id"]), state }).into_iter().collect(),
             _ => vec![],
         },
         Some("stream_event") => match v["event"]["delta"]["text"].as_str() {
@@ -264,6 +321,7 @@ pub fn parse(v: &Value) -> Vec<Event> {
             let r = &v["request"];
             vec![Event::Permission {
                 id: s(&v["request_id"]),
+                agent: s(&r["agent_id"]),
                 tool: s(&r["tool_name"]),
                 detail: request(&r["input"]),
                 input: r["input"].clone(),
@@ -309,11 +367,20 @@ mod tests {
         );
         assert_eq!(p(r#"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[]}}"#), []);
         assert_eq!(p(r#"{"type":"loại_mới"}"#), []);
+        // Rút gọn từ luồng thật của Claude Code 2.1.357.
+        assert_eq!(p(r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"t9","parent_task_id":"a0","description":"Đọc a.txt","subagent_type":"Explore","spawn_depth":1,"task_type":"local_agent"}"#),
+            [Event::Task(Task { id: "a1".into(), call: "t9".into(), parent: "a0".into(), kind: "Explore".into(), about: "Đọc a.txt".into() })]);
+        assert_eq!(p(r#"{"type":"system","subtype":"task_started","task_id":"b1","task_type":"local_bash"}"#), []);
+        assert_eq!(p(r#"{"type":"system","subtype":"task_updated","task_id":"a1","patch":{"status":"completed","end_time":1}}"#), [Event::TaskState { id: "a1".into(), state: TaskState::Done }]);
+        assert_eq!(p(r#"{"type":"system","subtype":"task_updated","task_id":"a1","patch":{"is_backgrounded":true}}"#), []);
+        assert_eq!(p(r#"{"type":"assistant","uuid":"u","parent_tool_use_id":"t9","agent_id":"a1","message":{"content":[{"type":"text","text":"x"}]}}"#),
+            [Event::Sub { id: "a1".into(), call: "t9".into(), events: vec![Event::Text("x".into())] }]);
+        assert_eq!(p(r#"{"type":"stream_event","parent_tool_use_id":"t9","event":{"delta":{"text":"x"}}}"#), []);
         assert_eq!(p(r#"{"type":"result","is_error":true,"result":"hết hạn mức"}"#), [Event::Done { error: Some("hết hạn mức".into()), cost: 0. }]);
         assert_eq!(p(r#"{"type":"user","uuid":"u","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"}]}]}}"#), [Event::ToolResult { id: "t1".into(), text: "a".into(), error: false, lines: 1, touches: vec![] }]);
         assert_eq!(p(r#"{"type":"user","uuid":"u","message":{"content":"chào"}}"#), [Event::User { uuid: "u".into() }]);
-        let e = p(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","destination":"localSettings"},{"type":"addRules","destination":"userSettings"}]}}"#);
-        assert!(matches!(&e[0], Event::Permission { always, .. } if always.as_array().unwrap().len() == 1));
+        let e = p(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","agent_id":"a1","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","destination":"localSettings"},{"type":"addRules","destination":"userSettings"}]}}"#);
+        assert!(matches!(&e[0], Event::Permission { always, agent, .. } if agent == "a1" && always.as_array().unwrap().len() == 1));
         for (a, b) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
             assert_eq!(base64(a.as_bytes()), b);
         }

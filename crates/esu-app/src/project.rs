@@ -1,4 +1,5 @@
 //! Trạng thái sống của một dự án. Khi ngủ chỉ còn `ProjectState`.
+use crate::agents::Sub;
 use crate::language::Doc;
 use crate::term_view::TermView;
 use esu_core::account::Profile;
@@ -35,6 +36,8 @@ pub struct FileTab {
 }
 
 pub struct DiffTab {
+    /// Kho chứa file, tính từ thư mục dự án. `path` tính từ kho.
+    pub repo: PathBuf,
     pub path: PathBuf,
     pub staged: bool,
     /// Diff của một commit cũ: mã commit và cha của nó.
@@ -59,6 +62,8 @@ pub enum Page {
     Overview,
     /// Lịch sử commit của mọi nhánh.
     Graph,
+    /// Sơ đồ agent của phiên Claude đang hiện.
+    Agents,
     Processes,
     Settings,
     Extensions,
@@ -96,7 +101,7 @@ pub enum Item {
     Tool { id: String, name: String, detail: String, about: String, touches: Vec<Touch>, lines: usize, result: Option<(String, bool)>, open: bool },
     Note(String),
     Error(String),
-    Permission { id: String, tool: String, detail: String, input: Value, always: Value, answer: Option<bool> },
+    Permission { id: String, agent: String, tool: String, detail: String, input: Value, always: Value, answer: Option<bool> },
     Question { id: String, input: Value, questions: Vec<Question>, answer: Option<bool> },
     Plan { id: String, input: Value, plan: String, answer: Option<bool> },
 }
@@ -144,6 +149,37 @@ pub struct Chat {
     /// Đã đọc lại lịch sử của `session`.
     pub loaded: bool,
     pub cost: f64,
+    /// Tên hiện trên tab. Trống khi chưa hỏi gì.
+    pub title: String,
+    /// Chữ đang gõ dở, giữ ở đây khi tab không hiện.
+    pub draft: String,
+    /// Xong việc hoặc cần trả lời trong lúc người dùng không nhìn.
+    pub unread: bool,
+    /// Lúc tab rời màn hình hoặc xong lượt.
+    pub last: Option<Instant>,
+    /// Agent mà phiên này sinh ra, cũ trước.
+    pub subs: Vec<Sub>,
+    /// Agent đang xem thay cho hội thoại chính.
+    pub viewing: Option<String>,
+    pub sub_scroll: ScrollHandle,
+    pub list_scroll: ScrollHandle,
+    /// Người dùng đã tự mở hoặc đóng danh sách; `None` là mở khi có agent đang chạy.
+    pub subs_open: Option<bool>,
+}
+
+impl Chat {
+    pub fn blank(&self) -> bool {
+        self.session.is_none() && self.items.is_empty() && !self.busy
+    }
+
+    /// Đang làm việc, kể cả khi chỉ còn agent nền chạy. Dừng tiến trình lúc này là mất việc.
+    pub fn working(&self) -> bool {
+        self.busy || self.subs.iter().any(Sub::running)
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.items.iter().any(Item::waiting)
+    }
 }
 
 pub struct Row {
@@ -183,6 +219,9 @@ pub struct Project {
     pub expanded: BTreeSet<PathBuf>,
     pub rows: Vec<Row>,
     pub index: Option<Rc<Vec<String>>>,
+    /// Mọi kho trong dự án, kể cả ở thư mục con, và kho đang chọn. `git` là trạng thái của kho đang chọn.
+    pub repos: Vec<git::Repo>,
+    pub repo: PathBuf,
     pub git: Option<git::Status>,
     /// Nhánh và graph; chỉ đọc khi khung Git hoặc trang graph đang mở.
     pub history: Option<Arc<git::History>>,
@@ -191,7 +230,10 @@ pub struct Project {
     pub commit: Option<(String, Option<Result<git::Detail, String>>)>,
     pub terms: Vec<(u64, Entity<TermView>)>,
     pub term: usize,
+    /// Tab Claude đang hiện, các tab còn lại, và vị trí của tab đang hiện trong hàng.
     pub chat: Chat,
+    pub others: Vec<Chat>,
+    pub slot: usize,
     pub servers: HashMap<&'static str, Arc<lsp::Client>>,
     /// Server chưa cài hoặc đã hỏng: báo một lần, không thử lại liên tục.
     pub missing: BTreeMap<&'static str, String>,
@@ -211,6 +253,8 @@ pub struct Project {
 
 impl Project {
     pub fn new(id: u64, saved: ProjectState) -> Self {
+        let tab = |s: &String| Chat { session: Some(s.clone()), ..Default::default() };
+        let slot = saved.chats.iter().position(|s| Some(s) == saved.session.as_ref());
         Self {
             id,
             name: saved.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
@@ -223,6 +267,8 @@ impl Project {
             expanded: saved.expanded.iter().cloned().collect(),
             rows: vec![],
             index: None,
+            repos: vec![],
+            repo: saved.repo.clone(),
             git: None,
             history: None,
             history_limit: crate::git_view::PAGE,
@@ -230,6 +276,8 @@ impl Project {
             terms: vec![],
             term: 0,
             chat: Chat { session: saved.session.clone(), ..Default::default() },
+            others: saved.chats.iter().filter(|s| Some(*s) != saved.session.as_ref()).map(tab).collect(),
+            slot: slot.unwrap_or(saved.chats.len()),
             servers: HashMap::new(),
             missing: BTreeMap::new(),
             diagnostics: BTreeMap::new(),
@@ -285,8 +333,57 @@ impl Project {
         })
     }
 
+    pub fn repo_root(&self) -> PathBuf {
+        self.root.join(&self.repo)
+    }
+
+    /// Kho chứa file này; đường dẫn tính từ thư mục dự án.
+    pub fn repo_of(&self, rel: &Path) -> Option<&git::Repo> {
+        self.repos.iter().filter(|r| rel.starts_with(&r.dir)).max_by_key(|r| r.dir.components().count())
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.repos.iter().map(|r| r.status.files.len()).sum()
+    }
+
+    /// Cập nhật một kho, hoặc thay cả danh sách. Kho đang chọn mất thì chọn kho khác.
+    pub fn set_repos(&mut self, all: Vec<git::Repo>) {
+        self.repos = all;
+        if !self.repos.iter().any(|r| r.dir == self.repo) {
+            let pick = self.repos.iter().find(|r| r.dir.as_os_str().is_empty() || !r.status.files.is_empty()).or(self.repos.first());
+            self.repo = pick.map(|r| r.dir.clone()).unwrap_or_default();
+            (self.history, self.commit) = (None, None);
+        }
+        self.git = self.repos.iter().find(|r| r.dir == self.repo).map(|r| r.status.clone());
+    }
+
+    /// Mọi tab Claude theo thứ tự trên màn hình.
+    pub fn chats(&self) -> impl Iterator<Item = &Chat> {
+        self.others[..self.slot].iter().chain([&self.chat]).chain(&self.others[self.slot..])
+    }
+
+    pub fn chats_mut(&mut self) -> impl Iterator<Item = &mut Chat> {
+        let (a, b) = self.others.split_at_mut(self.slot);
+        a.iter_mut().chain([&mut self.chat]).chain(b)
+    }
+
+    /// Đưa tab thứ `i` lên làm tab đang hiện.
+    pub fn show_chat(&mut self, i: usize) {
+        if i != self.slot && i <= self.others.len() {
+            self.others.insert(self.slot, std::mem::take(&mut self.chat));
+            self.chat = self.others.remove(i);
+            self.slot = i;
+        }
+    }
+
+    /// Bỏ mọi tab trừ tab đang hiện; trả về để dừng ở luồng nền.
+    pub fn drop_others(&mut self) -> Vec<Chat> {
+        self.slot = 0;
+        std::mem::take(&mut self.others)
+    }
+
     pub fn busy(&self, cx: &App) -> bool {
-        self.chat.busy || self.debug.is_some() || self.scanning || self.code.iter().any(|s| s.running.is_some()) || self.terms.iter().any(|t| !t.1.read(cx).exited && t.1.read(cx).term.busy())
+        self.chats().any(Chat::working) || self.debug.is_some() || self.scanning || self.code.iter().any(|s| s.running.is_some()) || self.terms.iter().any(|t| !t.1.read(cx).exited && t.1.read(cx).term.busy())
     }
 
     pub fn rel<'a>(&self, p: &'a Path) -> &'a Path {
@@ -296,5 +393,22 @@ impl Project {
     pub fn problems(&self) -> (usize, usize) {
         let n = |s| self.diagnostics.values().flat_map(|d| &d.1).filter(|d| d.severity == s).count();
         (n(1), n(2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Project;
+
+    #[test]
+    fn chat_tabs_keep_order() {
+        let saved = serde_json::from_value(serde_json::json!({"root": "/x", "profile": null, "session": "b", "chats": ["a", "b", "c"]})).unwrap();
+        let mut p = Project::new(1, saved);
+        let row = |p: &Project| p.chats().map(|c| c.session.clone().unwrap()).collect::<String>();
+        for (i, s) in [(1, "b"), (0, "a"), (2, "c"), (2, "c"), (9, "c"), (1, "b")] {
+            p.show_chat(i);
+            assert_eq!((row(&p).as_str(), p.chat.session.as_deref()), ("abc", Some(s)));
+        }
+        assert_eq!(p.chats_mut().count(), 3);
     }
 }

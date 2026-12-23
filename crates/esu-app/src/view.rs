@@ -166,7 +166,7 @@ impl Esu {
             .children(self.projects.iter().enumerate().map(|(i, p)| {
                 let on = i == self.active;
                 let asleep = p.state == State::Asleep;
-                let waiting = p.chat.items.iter().any(|x| x.waiting());
+                let waiting = p.chats().any(|c| c.waiting());
                 let label = SharedString::from(format!("{}, {}", p.name, p.profile.as_ref().map_or(t("chưa chọn tài khoản"), |a| &a.name)));
                 let used: u64 = p.ram.iter().sum();
                 div().flex().flex_col().items_center().gap(px(4.)).flex_none()
@@ -189,7 +189,7 @@ impl Esu {
     }
 
     fn activity(&self, cx: &mut Cx) -> impl IntoElement {
-        let waiting = self.cur().and_then(|p| p.git.as_ref()).map_or(0, |g| g.files.len());
+        let waiting = self.cur().map_or(0, Project::change_count);
         let item = |id: &'static str, i: I, label: &'static str, cmd: Cmd, on: bool, count: usize, cx: &mut Cx| {
             div().id(id).role(Role::Button).aria_label(label).relative().w(px(48.)).h(px(46.)).flex_none().flex().items_center().justify_center().cursor_pointer().border_l_2()
                 .border_color(if on { c(ACC) } else { transparent_black() })
@@ -249,9 +249,13 @@ impl Esu {
                         let r = p.rows.get(i)?;
                         let (path, dir) = (r.path.clone(), r.is_dir);
                         let rel = p.rel(&r.path);
-                        let mark = p.git.as_ref().and_then(|g| {
-                            if dir { g.files.iter().any(|x| x.path.starts_with(rel)).then_some((' ', YEL)) } else { g.files.iter().find(|x| x.path == rel).map(change_colour) }
-                        });
+                        // Thư mục có thể chứa kho con, hoặc nằm trong một kho.
+                        let mark = if dir && p.repos.iter().any(|r| r.dir.starts_with(rel) && !r.status.files.is_empty()) { Some((' ', YEL)) } else {
+                            p.repo_of(rel).and_then(|g| {
+                                let (rel, files) = (rel.strip_prefix(&g.dir).ok()?, &g.status.files);
+                                if dir { files.iter().any(|x| x.path.starts_with(rel)).then_some((' ', YEL)) } else { files.iter().find(|x| x.path == rel).map(change_colour) }
+                            })
+                        };
                         let bad = !dir && p.diagnostics.get(&r.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1));
                         let colour = if bad { RED } else { mark.map_or(INK, |m| m.1) };
                         Some(row(("tree-row", i), open.as_ref() == Some(&r.path)).role(Role::TreeItem).aria_label(r.name.clone()).pl(px(10. + 12. * r.depth as f32))
@@ -405,7 +409,7 @@ impl Esu {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
                 Tab::Image(i) => (name_of(&i.path), INK, false),
                 Tab::Diff(d) => (format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }), INK, false),
-                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into() }, INK, false),
+                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
             div().id(("tab", i)).role(Role::Tab).aria_label(name.clone()).h_full().flex_none().flex().items_center().gap(px(8.)).pl(px(14.)).pr(px(6.)).border_r_1().border_color(c(LINE)).cursor_pointer().relative()
                 .when(on, |d| d.child(div().absolute().left_0().right_0().top_0().h(px(2.)).bg(c(ACC))))
@@ -438,10 +442,10 @@ impl Esu {
             Tab::Page(Page::Security) => self.security_page(cx),
             Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
             Tab::Page(Page::Overview) => self.overview(cx),
-            Tab::Page(Page::Graph) => {
+            Tab::Page(page @ (Page::Graph | Page::Agents)) => {
                 let l = self.layout;
                 let width = f32::from(window.viewport_size().width) - RAIL - if self.side_open { l.side } else { 0. } - if self.chat_open { l.chat } else { 0. };
-                self.graph_page(width, cx)
+                if *page == Page::Graph { self.graph_page(width, cx) } else { self.agent_graph(width, cx) }
             }
             Tab::Page(Page::Processes) => self.processes(cx),
             Tab::Page(Page::Settings) => self.settings(cx),
@@ -494,12 +498,13 @@ impl Esu {
                 Some(match l {
                     None => {
                         let (h1, h2) = (hunk.clone(), hunk.clone());
+                        let (repo, repo2) = (d.repo.clone(), d.repo.clone());
                         div().id(("dl", i)).h(px(30.)).w_full().flex().items_center().gap(px(8.)).px(px(14.)).bg(c(SIDE)).border_t_1().border_color(c(LINE))
                             .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(hunk.header.clone()))
-                            .when(!staged && !old, |d| d.child(button(("discard", i), t("Bỏ đoạn này"), false).h(px(22.)).on_click(cx.listener(move |this, _, w, cx| this.discard(h1.clone(), w, cx)))))
+                            .when(!staged && !old, |d| d.child(button(("discard", i), t("Bỏ đoạn này"), false).h(px(22.)).on_click(cx.listener(move |this, _, w, cx| this.discard(repo.clone(), h1.clone(), w, cx)))))
                             .when(!old, |d| d.child(button(("hunk", i), if staged { t("Bỏ stage") } else { t("Stage đoạn này") }, false).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
                                 let h = h2.clone();
-                                this.git(cx, move |r| if staged { git::unstage_hunk(r, &h) } else { git::stage_hunk(r, &h) });
+                                this.git_in(repo2.clone(), cx, move |r| if staged { git::unstage_hunk(r, &h) } else { git::stage_hunk(r, &h) });
                             }))))
                     }
                     Some(l) => {
@@ -632,7 +637,7 @@ impl Esu {
             .children(self.projects.iter().enumerate().map(|(i, p)| {
                 let (e, w) = p.problems();
                 let cve = match &p.report { Some(Ok(r)) => tr!("{} CVE cao trở lên", r.findings.iter().filter(|f| f.level >= Level::High).count()), _ => t("chưa quét CVE").into() };
-                let git = p.git.as_ref().map_or(t("không có git").into(), |g| tr!("{}, {} thay đổi", g.branch, g.files.len()));
+                let git = match &p.repos[..] { [] => t("không có git").into(), [g] => tr!("{}, {} thay đổi", g.status.branch, g.status.files.len()), all => tr!("{} kho, {} thay đổi", all.len(), p.change_count()) };
                 let pr = p.progress.as_ref();
                 let peak = pr.map_or(1, |x| *x.daily.iter().max().unwrap()).max(1) as f32;
                 div().id(("ov", i)).role(Role::Button).aria_label(p.name.clone()).flex().items_center().gap(px(20.)).p(px(14.)).mb(px(8.)).rounded(px(8.)).bg(c(SIDE)).border_1().border_color(c(LINE)).cursor_pointer().hover(|s| s.bg(c(HOVER)))
@@ -645,7 +650,7 @@ impl Esu {
                         .child(div().truncate().child(pr.and_then(|x| x.commits.first()).map_or(t("Chưa có commit").into(), |x| x.subject.clone())))
                         .child(faint(pr.and_then(|x| x.commits.first()).map(|x| ago(today - x.time)).unwrap_or_default())))
                     .child(div().w(px(200.)).flex_none().flex().flex_col().gap(px(3.)).text_size(px(12.)).child(tr!("{e} lỗi, {w} cảnh báo, {} TODO", pr.map_or(0, |x| x.todos.len()))).child(faint(cve)))
-                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { State::Asleep => t("Ngủ").into(), _ if p.chat.busy => t("Claude đang làm").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
+                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { State::Asleep => t("Ngủ").into(), _ if p.chats().any(Chat::working) => t("Claude đang làm").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
             }))
             .child(faint(t("Cột xanh là số commit mỗi ngày trong 14 ngày gần nhất."))).into_any_element()
     }
@@ -729,7 +734,7 @@ impl Esu {
     fn status(&self, cx: &mut Cx) -> impl IntoElement {
         let p = self.cur();
         let item = |id: &'static str, cmd: Cmd, cx: &mut Cx| div().id(id).role(Role::Button).h_full().px(px(8.)).flex().items_center().gap(px(5.)).cursor_pointer().hover(|s| s.bg(c(SELECT))).on_click(cx.listener(move |this, _, w, cx| this.run(cmd, w, cx)));
-        let git = p.and_then(|p| p.git.as_ref()).map(|g| item("st-git", Cmd::Branch, cx).child(icon(I::GitBranch, 12., MUT)).child(format!("{}{}", g.branch, if g.files.is_empty() { "" } else { "*" })));
+        let git = p.and_then(|p| p.git.as_ref()).map(|g| item("st-git", Cmd::Branch, cx).child(icon(I::GitBranch, 12., MUT)).child(format!("{}{}{}", if p.is_some_and(|p| p.repo.as_os_str().is_empty()) { String::new() } else { format!("{}: ", p.map_or(String::new(), |p| name_of(&p.repo))) }, g.branch, if g.files.is_empty() { "" } else { "*" })));
         let (e, w) = p.map_or((0, 0), Project::problems);
         let file = p.and_then(Project::file).map(|f| {
             let at = f.editor.read(cx).cursor_position();

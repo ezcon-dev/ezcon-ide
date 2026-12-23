@@ -73,8 +73,9 @@ impl Esu {
             let _ = this.update(cx, |this, cx| {
                 for x in this.projects.iter_mut().filter(|x| x.profile.as_ref().is_some_and(|a| a.config_dir == p.config_dir)) {
                     x.profile = None;
-                    let old = std::mem::take(&mut x.chat);
-                    cx.background_executor().spawn(async move { drop(old.agent) }).detach();
+                    let old = (std::mem::take(&mut x.chat), x.drop_others());
+                    let gone: Vec<_> = old.1.into_iter().chain([old.0]).filter_map(|c| c.agent).collect();
+                    cx.background_executor().spawn(async move { drop(gone) }).detach();
                 }
                 this.profiles.retain(|x| x.config_dir != p.config_dir);
                 this.sign_ins.remove(&p.config_dir);

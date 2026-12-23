@@ -54,17 +54,35 @@ fn small_x(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
 }
 
 /// Một bước trong hội thoại: chấm trạng thái ở lề, nội dung bên phải.
-fn step(colour: u32, running: bool) -> Div {
+pub fn step(colour: u32, running: bool) -> Div {
     div().flex_none().w_full().flex().items_start().gap(px(9.)).child(div().flex_none().size(px(13.)).mt(px(4.)).rounded_full().flex().items_center().justify_center()
         .when(running, |d| d.bg(c(colour).opacity(0.3))).child(div().size(px(7.)).rounded_full().bg(c(colour))))
 }
 
-fn clock(s: u64) -> String {
+/// Dấu của một phiên: vòng rỗng là đang chạy, chấm đặc là cần xem.
+fn mark(busy: bool, ask: bool) -> Option<Div> {
+    (busy || ask).then(|| div().flex_none().size(px(8.)).rounded_full().map(|d| if ask { d.bg(c(ACC)) } else { d.border_2().border_color(c(ACC)) }))
+}
+
+pub fn name_of_chat(x: &Chat) -> String {
+    if x.title.is_empty() { if x.session.is_some() { t("Phiên trước") } else { t("Phiên mới") }.into() } else { x.title.clone() }
+}
+
+fn short_age(s: u64) -> String {
+    match s {
+        ..60 => t("vừa xong").into(),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
+    }
+}
+
+pub fn clock(s: u64) -> String {
     if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) }
 }
 
 impl Esu {
-    fn chat_item(&self, i: usize, x: &Item, busy: bool, cx: &mut Cx) -> AnyElement {
+    pub fn chat_item(&self, i: usize, x: &Item, busy: bool, cx: &mut Cx) -> AnyElement {
         match x {
             Item::User { text, files, uuid, .. } => div().id(("user", i)).flex_none().p(px(10.)).rounded(px(8.)).bg(c(0x2a2e34)).flex().items_start().gap(px(6.))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(text.clone())
@@ -76,7 +94,8 @@ impl Esu {
                 .child(self.fold(("think", i), t("Suy nghĩ").into(), text.lines().next().unwrap_or("").into(), *open, i, cx))
                 .when(*open, |d| d.child(div().text_color(c(MUT)).text_size(px(12.)).child(text.clone()))))
                 .into_any_element(),
-            Item::Tool { name, detail, about, touches, lines, result, open, .. } => {
+            Item::Tool { id, name, detail, about, touches, lines, result, open } => {
+                let agent = self.cur().and_then(|p| p.chat.subs.iter().find(|s| s.task.call == *id));
                 let bad = result.as_ref().is_some_and(|r| r.1);
                 let running = result.is_none() && busy;
                 let colour = if bad { RED } else if running { ACC } else if result.is_some() { GRN } else { MUT };
@@ -104,13 +123,21 @@ impl Esu {
                 step(colour, running).child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(head)
                     .children(rest.iter().take(rest.len() - more).enumerate().map(|(n, x)| self.touch_link(i * 100 + n + 1, x, cx)))
                     .when(more > 0, |d| d.child(faint(tr!("và {more} chỗ khác"))))
+                    .children(agent.map(|s| {
+                        let id = s.task.id.clone();
+                        div().id(("tool-agent", i)).role(Role::Link).aria_label(t("Xem agent này làm gì")).flex().items_center().gap(px(5.)).text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| this.view_agent(id.clone(), cx))).child(icon(I::Bot, 13., BLUE)).child(t("Xem agent này làm gì"))
+                    }))
                     .when(*open, |d| d.child(code(("tool-in", i), detail)).children(result.as_ref().filter(|r| !r.0.is_empty()).map(|r| code(("tool-out", i), &r.0).when(r.1, |d| d.text_color(c(RED)))))))
                     .into_any_element()
             }
             Item::Note(x) => div().flex_none().flex().justify_center().child(faint(x.clone())).into_any_element(),
             Item::Error(x) => div().flex_none().p(px(10.)).rounded(px(8.)).bg(c(0x3a2422)).text_color(c(RED)).child(x.clone()).into_any_element(),
-            Item::Permission { tool, detail, input, always, answer, .. } => card(answer.is_none())
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Claude muốn dùng {tool}")))
+            Item::Permission { agent, tool, detail, input, always, answer, .. } => card(answer.is_none())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(match self.cur().and_then(|p| p.chat.subs.iter().find(|s| s.task.id == *agent)) {
+                    Some(s) => tr!("Agent “{}” muốn dùng {tool}", s.name()),
+                    None => tr!("Claude muốn dùng {tool}"),
+                }))
                 .children(touch::planned(input).first().map(|x| self.touch_link(i * 100, x, cx)))
                 // Hiện đủ lệnh: người dùng phải thấy hết thứ mình cho phép.
                 .child(code(("perm", i), detail))
@@ -165,7 +192,7 @@ impl Esu {
     }
 
     fn unfold(&mut self, at: usize, cx: &mut Cx) {
-        if let Some(Item::Tool { open, .. } | Item::Thinking { open, .. }) = self.cur_mut().and_then(|p| p.chat.items.get_mut(at)) { *open = !*open }
+        if let Some(Item::Tool { open, .. } | Item::Thinking { open, .. }) = self.cur_mut().and_then(|p| p.chat.shown_items().get_mut(at)) { *open = !*open }
         cx.notify();
     }
 
@@ -272,7 +299,58 @@ impl Esu {
             .into_any_element())
     }
 
+    /// Bảng lịch sử phiên, ngay dưới nút đồng hồ.
+    fn past_menu(&self, cx: &mut Cx) -> Option<AnyElement> {
+        let m = self.past.as_ref()?;
+        let p = self.cur()?;
+        let tab = |id: &'static str, name: &'static str, cloud: bool, cx: &mut Cx| {
+            let on = m.cloud == cloud;
+            div().id(id).role(Role::Tab).aria_label(name).h_full().flex_none().px(px(10.)).flex().items_center().cursor_pointer().relative().text_color(c(if on { INK } else { MUT })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD).child(div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).bg(c(BLUE))))
+                .on_click(cx.listener(move |this, _, _, cx| { if let Some(m) = &mut this.past { m.cloud = cloud } cx.notify() })).child(name)
+        };
+        let bar = div().h(px(38.)).flex_none().flex().items_center().px(px(6.)).border_b_1().border_color(c(LINE)).child(tab("past-local", t("Trên máy"), false, cx)).child(tab("past-cloud", "Cloud", true, cx))
+            .when(!m.cloud, |d| d.child(div().flex_1().min_w_0().pl(px(8.)).flex().items_center().child(icon(I::Search, 14., MUT)).child(div().flex_1().min_w_0().child(Input::new(&m.input).appearance(false).bordered(false)))));
+        let body = if m.cloud {
+            div().flex().flex_col().pb(px(12.)).child(note(t("Phiên chạy trên claude.ai/code. Esu IDE không đọc mã đăng nhập của bạn, nên Claude Code sẽ hiện danh sách trong terminal. Phiên bạn chọn sẽ tải về và có trong mục Trên máy.")))
+                .child(div().px(px(14.)).pt(px(4.)).flex().flex_wrap().gap(px(8.))
+                    .child(button("past-teleport", t("Chọn phiên trên cloud"), true).on_click(cx.listener(|this, _, w, cx| this.teleport(w, cx))))
+                    .child(button("past-web", t("Mở claude.ai/code"), false).on_click(cx.listener(|this, _, w, cx| { this.close_past(w, cx); cx.open_url("https://claude.ai/code") }))))
+                .into_any_element()
+        } else if m.all.is_none() {
+            note(t("Đang đọc…")).py(px(12.)).into_any_element()
+        } else {
+            let found = m.found(cx);
+            let now = std::time::SystemTime::now();
+            if found.is_empty() {
+                note(if m.all.as_ref().is_some_and(Vec::is_empty) { t("Chưa có phiên Claude nào") } else { t("Không có phiên nào khớp") }).py(px(12.)).into_any_element()
+            } else {
+                div().id("past-list").min_h_0().overflow_y_scroll().track_scroll(&m.scroll).p(px(6.)).flex().flex_col().children(found.into_iter().enumerate().map(|(i, s)| {
+                    // Tab trong IDE này biết rõ hơn file trạng thái: cả việc đã xong mà chưa xem.
+                    let state = p.chats().find(|c| c.session.as_ref() == Some(&s.id)).map(|c| (c.working(), c.waiting() || c.unread)).or_else(|| m.live.get(&s.id).map(|w| (true, *w)));
+                    let age = short_age(now.duration_since(s.modified).map_or(0, |d| d.as_secs()));
+                    let id = s.id.clone();
+                    div().id(("past", i)).role(Role::MenuItem).aria_label(s.title.clone()).flex_none().h(px(30.)).px(px(8.)).rounded(px(5.)).flex().items_center().gap(px(8.)).cursor_pointer()
+                        .when(i == m.pick, |d| d.bg(c(SELECT))).hover(|s| s.bg(c(HOVER)))
+                        .on_click(cx.listener(move |this, _, w, cx| this.add_chat(Some(id.clone()), w, cx)))
+                        .when(p.saved.bookmarks.contains(&s.id), |d| d.child(icon(I::BookmarkCheck, 13., MUT)))
+                        .child(div().flex_1().min_w_0().truncate().child(s.title))
+                        .children(state.and_then(|(a, b)| mark(a, b)))
+                        .child(div().flex_none().text_size(px(12.)).text_color(c(MUT)).child(age))
+                })).into_any_element()
+            }
+        };
+        let menu = div().id("past-menu").occlude().w_full().max_w(px(420.)).max_h(px(400.)).flex().flex_col().rounded(px(8.)).bg(c(SIDE)).border_1().border_color(c(0x474d55)).shadow_lg().overflow_hidden()
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| { this.close_past(w, cx); cx.stop_propagation() }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| { cx.stop_propagation(); this.move_past(-1, cx) }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| { cx.stop_propagation(); this.move_past(1, cx) }))
+            .capture_action(cx.listener(|this, _: &Escape, w, cx| { cx.stop_propagation(); this.close_past(w, cx) }))
+            .capture_action(cx.listener(|this, _: &Enter, w, cx| { cx.stop_propagation(); this.accept_past(w, cx) }))
+            .child(bar).child(body);
+        Some(deferred(div().absolute().left(px(10.)).right(px(10.)).top(relative(1.)).pt(px(4.)).flex().justify_end().child(menu)).with_priority(1).into_any_element())
+    }
+
     pub fn chat(&mut self, cx: &mut Cx) -> AnyElement {
+        if let Some(p) = self.cur_mut() { p.chat.unread = false }
         let Some(p) = self.cur() else { return div().into_any_element() };
         let ch = &p.chat;
         let account = match (&p.profile, self.account_colour(p)) {
@@ -281,13 +359,26 @@ impl Esu {
         };
         let marked = self.bookmarked();
         let act = |id: &'static str, i: I, l: &'static str, a: Act, cx: &mut Cx| icon_button(id, i, l).on_click(cx.listener(move |this, _, w, cx| this.act(a, w, cx)));
-        let head = div().h(px(36.)).flex_none().flex().items_center().gap(px(2.)).px(px(12.)).border_b_1().border_color(c(LINE)).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Claude Code"))
-            .child(div().id("account").role(Role::Button).aria_label(t("Chọn tài khoản Claude")).px(px(8.)).h(px(24.)).flex().items_center().rounded(px(5.)).cursor_pointer().hover(|s| s.bg(c(SELECT)))
+        let tabs = div().id("chat-tabs").role(Role::TabList).h(px(36.)).flex_none().flex().bg(c(DEEP)).border_b_1().border_color(c(LINE)).overflow_x_scroll().track_scroll(&self.chat_tabs).children(p.chats().enumerate().map(|(i, x)| {
+            let (on, name) = (i == p.slot, SharedString::from(name_of_chat(x)));
+            div().id(("chat-tab", i)).role(Role::Tab).aria_label(name.clone()).group("chat-tab").h_full().flex_none().max_w(px(200.)).flex().items_center().gap(px(7.)).pl(px(12.)).pr(px(4.)).border_r_1().border_color(c(LINE)).cursor_pointer().relative()
+                .when(on, |d| d.child(div().absolute().left_0().right_0().top_0().h(px(2.)).bg(c(ACC))))
+                .map(|d| if on { d.bg(c(SIDE)) } else { d.text_color(c(MUT)).hover(|s| s.bg(c(SIDE))) })
+                .tooltip({ let name = name.clone(); move |w, cx| component::tooltip::Tooltip::new(name.clone()).build(w, cx) })
+                .on_click(cx.listener(move |this, _, w, cx| if this.cur().is_some_and(|p| p.slot != i) { this.show_chat(i, w, cx) }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close_chat(i, w, cx)))
+                .children(mark(x.working(), x.waiting() || x.unread))
+                .child(div().min_w_0().truncate().child(name))
+                .child(icon_button(("chat-close", i), I::X, t("Đóng")).size(px(20.)).on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close_chat(i, w, cx) })))
+        }));
+        let head = div().relative().h(px(36.)).flex_none().flex().items_center().gap(px(2.)).px(px(12.)).border_b_1().border_color(c(LINE)).child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name_of_chat(ch)))
+            .child(div().id("account").role(Role::Button).aria_label(t("Chọn tài khoản Claude")).flex_none().px(px(8.)).h(px(24.)).flex().items_center().rounded(px(5.)).cursor_pointer().hover(|s| s.bg(c(SELECT)))
                 .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::Account, w, cx))).child(account))
             .child(div().flex_1())
             .child(act("chat-mark", if marked { I::BookmarkCheck } else { I::Bookmark }, if marked { t("Bỏ đánh dấu phiên này") } else { t("Đánh dấu phiên này") }, Act::Bookmark, cx))
-            .child(act("chat-hist", I::RotateCcwClock, t("Lịch sử phiên"), Act::History, cx))
-            .child(act("chat-new", I::Plus, t("Phiên mới"), Act::Clear, cx));
+            .child(act("chat-hist", I::RotateCcwClock, t("Lịch sử phiên"), Act::History, cx).when(self.past.is_some(), |d| d.bg(c(SELECT))))
+            .child(act("chat-new", I::Plus, t("Phiên mới"), Act::NewTab, cx))
+            .children(self.past_menu(cx));
         let mut list = div().id("chat-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&ch.scroll).p(px(14.)).flex().flex_col().gap(px(12.));
         if ch.items.is_empty() && !ch.busy {
             list = list.child(note(if ch.session.is_some() { t("Phiên trước đã được giữ lại. Câu tiếp theo sẽ nối vào phiên đó.") } else { t("Claude chạy trong thư mục dự án này, bằng tài khoản đã chọn. Mỗi lần cần sửa file hay chạy lệnh, Claude sẽ hỏi bạn ở đây.") }).px(px(0.)));
@@ -342,7 +433,7 @@ impl Esu {
             .child(word("c-mode", mode.map_or(self.mode().to_string(), |m| t(m.1).into()), t("Chế độ quyền, đổi nhanh bằng ⇧Tab")).text_color(c(if self.mode() == "default" { MUT } else { ACC })).on_click(cx.listener(|this, _, w, cx| this.act(Act::Mode, w, cx))))
             .when(ch.busy, |d| d.child(button("chat-stop", t("Dừng"), false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::StopClaude, w, cx)))))
             .when(!ch.busy, |d| d.child(button("chat-send", t("Gửi"), true).on_click(cx.listener(|this, _, w, cx| this.send_chat(w, cx)))));
-        div().id("claude").size_full().flex().flex_col().bg(c(SIDE)).border_l_1().border_color(c(LINE)).child(head).child(list).children(self.chat_menu(cx))
+        div().id("claude").size_full().flex().flex_col().bg(c(SIDE)).border_l_1().border_color(c(LINE)).child(tabs).child(head).map(|d| match self.agent_page(cx) { Some(a) => d.child(a), None => d.child(list) }).children(self.agent_list(cx)).children(self.chat_menu(cx))
             .on_drop(cx.listener(|this, p: &ExternalPaths, w, cx| this.attach_files(p.paths(), w, cx)))
             .child(div().relative().flex_none().p(px(12.)).border_t_1().border_color(c(LINE)).flex().flex_col().gap(px(8.))
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| if this.models_menu.is_some() { cx.stop_propagation(); this.move_model(-1, cx) }))

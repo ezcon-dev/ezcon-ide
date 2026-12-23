@@ -1,4 +1,5 @@
 //! Tiến độ dự án: nhịp commit và việc còn ghi chú trong mã nguồn.
+use crate::git;
 use crate::search::{self, Query};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,12 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<Commit>> {
 }
 
 pub fn collect(root: &Path, now: i64) -> Result<Progress> {
-    let mut p = Progress { commits: log(root, 500)?, ..Default::default() };
+    let mut commits = vec![];
+    for d in git::find(root) {
+        commits.extend(log(&root.join(d), 500)?);
+    }
+    commits.sort_by_key(|c| std::cmp::Reverse(c.time));
+    let mut p = Progress { commits, ..Default::default() };
     for c in &p.commits {
         let ago = (now - c.time) / 86400;
         if (0..14).contains(&ago) {

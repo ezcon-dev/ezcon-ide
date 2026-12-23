@@ -80,15 +80,17 @@ impl Server {
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         Ok(match name {
             "list_projects" => json!(self.projects().iter().map(|p| {
-                let g = git::status(p).ok();
-                json!({"name": p.file_name().map(|n| n.to_string_lossy()), "path": p, "branch": g.as_ref().map(|g| &g.branch), "changed_files": g.map(|g| g.files.len())})
+                let all = git::scan(p);
+                json!({"name": p.file_name().map(|n| n.to_string_lossy()), "path": p, "branch": all.first().filter(|r| r.dir.as_os_str().is_empty()).map(|r| &r.status.branch), "changed_files": all.iter().map(|r| r.status.files.len()).sum::<usize>(), "repositories": all.len()})
             }).collect::<Vec<_>>()),
             "project_overview" => {
                 let root = self.root(a)?;
-                let (g, p) = (git::status(&root)?, progress::collect(&root, now())?);
+                let (all, p) = (git::scan(&root), progress::collect(&root, now())?);
                 json!({
-                    "branch": g.branch, "ahead": g.ahead, "behind": g.behind,
-                    "changes": g.files.iter().take(200).map(|f| json!({"path": f.path, "staged": f.staged(), "status": format!("{}{}", f.index, f.work)})).collect::<Vec<_>>(),
+                    "repositories": all.iter().map(|r| json!({
+                        "path": r.dir, "branch": r.status.branch, "ahead": r.status.ahead, "behind": r.status.behind,
+                        "changes": r.status.files.iter().take(200).map(|f| json!({"path": r.dir.join(&f.path), "staged": f.staged(), "status": format!("{}{}", f.index, f.work)})).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
                     "commits_per_day_last_14_days": p.daily,
                     "recent_commits": p.commits.iter().map(|c| json!({"hash": c.hash, "time": c.time, "subject": c.subject})).collect::<Vec<_>>(),
                     "todos": p.todos.iter().filter(|t| !secret(&t.0)).take(100).map(|t| format!("{}:{} {}", t.0.display(), t.1 + 1, t.2)).collect::<Vec<_>>(),

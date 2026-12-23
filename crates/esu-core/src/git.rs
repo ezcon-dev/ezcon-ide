@@ -51,6 +51,46 @@ pub fn status(root: &Path) -> Result<Status> {
     Ok(parse_status(&String::from_utf8_lossy(&out)))
 }
 
+/// Một kho trong dự án. `dir` tính từ thư mục dự án, trống là chính thư mục đó.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    pub dir: PathBuf,
+    pub status: Status,
+}
+
+/// Tìm kho git ở thư mục dự án và tối đa ba cấp con. `.git` có thể là file: submodule và worktree.
+/// Bỏ qua thư mục ẩn (công cụ hay để worktree tạm ở đó) và không tìm tiếp bên trong kho con.
+pub fn find(root: &Path) -> Vec<PathBuf> {
+    fn walk(root: &Path, rel: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let mut dirs: Vec<_> = std::fs::read_dir(root.join(rel)).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name()).filter(|n| n.to_str().is_none_or(|n| !n.starts_with('.') && !crate::files::HEAVY.contains(&n))).collect();
+        dirs.sort();
+        for d in dirs {
+            let rel = rel.join(d);
+            if out.len() >= 100 { return }
+            if root.join(&rel).join(".git").exists() { out.push(rel) } else if depth > 1 { walk(root, &rel, depth - 1, out) }
+        }
+    }
+    // Dự án cũng có thể là một thư mục nằm trong kho lớn hơn.
+    let mut out: Vec<PathBuf> = root.ancestors().any(|a| a.join(".git").exists()).then(PathBuf::new).into_iter().collect();
+    walk(root, Path::new(""), 3, &mut out);
+    out
+}
+
+/// Trạng thái của mọi kho trong dự án, đọc bốn kho một lúc.
+pub fn scan(root: &Path) -> Vec<Repo> {
+    let dirs = find(root);
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..4.min(dirs.len())).map(|k| {
+            let dirs = &dirs;
+            s.spawn(move || dirs.iter().enumerate().skip(k).step_by(4).filter_map(|(i, d)| Some((i, Repo { dir: d.clone(), status: status(&root.join(d)).ok()? }))).collect::<Vec<_>>())
+        }).collect();
+        let mut all: Vec<_> = jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect();
+        all.sort_by_key(|x| x.0);
+        all.into_iter().map(|x| x.1).collect()
+    })
+}
+
 fn parse_status(text: &str) -> Status {
     let mut s = Status::default();
     let mut it = text.split('\0');
@@ -439,6 +479,24 @@ mod tests {
             run(git(&d).args(a)).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn finds_repos_in_subfolders() {
+        let d = crate::files::test_dir("git-many");
+        for x in ["b", "a", "nhóm/c", "node_modules/x", ".claude/worktrees/y", "a/trong"] {
+            std::fs::create_dir_all(d.join(x)).unwrap();
+            run(git(&d.join(x)).args(["init", "-q", "-b", "main"])).unwrap();
+        }
+        std::fs::write(d.join("nhóm/c/f.txt"), "1").unwrap();
+        // Submodule và worktree có `.git` là file.
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/.git"), format!("gitdir: {}", d.join("b/.git").display())).unwrap();
+        assert_eq!(find(&d), ["a", "b", "nhóm/c", "sub"].map(PathBuf::from));
+        let all = scan(&d);
+        assert_eq!(all.iter().map(|r| (r.dir.to_str().unwrap(), r.status.files.len())).collect::<Vec<_>>()[..3], [("a", 1), ("b", 0), ("nhóm/c", 1)]);
+        run(git(&d).args(["init", "-q"])).unwrap();
+        assert_eq!(find(&d)[0], PathBuf::new());
     }
 
     #[test]

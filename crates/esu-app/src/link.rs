@@ -107,7 +107,7 @@ impl Esu {
     pub fn open_in_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get_mut(self.active) else { return };
         let (Some(s), Some(a), Some(bin)) = (p.chat.session.clone(), p.profile.clone(), self.claude.clone()) else { return self.say(t("Chưa có phiên Claude nào"), true, cx) };
-        if p.chat.busy {
+        if p.chat.working() {
             return self.say(t("Hãy đợi Claude làm xong hoặc dừng lại trước"), true, cx);
         }
         let (gone, root) = (p.chat.agent.take(), p.root.clone());
