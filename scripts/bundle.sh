@@ -15,6 +15,7 @@ strip -x "$app/Contents/MacOS/esu" "$app/Contents/MacOS/esu-sec"
 # Resources, không phải MacOS: codesign coi mọi file trong MacOS là mã phải ký.
 mkdir -p "$app/Contents/Resources"
 cp third-party/NOTICE.md "$app/Contents/Resources/"
+cp assets/AppIcon.icns "$app/Contents/Resources/"
 cp -R target/gitleaks "$app/Contents/Resources/gitleaks"
 cp scripts/gitleaks.toml "$app/Contents/Resources/gitleaks/"
 codesign --force --sign - "$app/Contents/Resources/gitleaks/gitleaks"
@@ -30,6 +31,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleName</key><string>Esu IDE</string>
 <key>CFBundleIdentifier</key><string>ide.esu.app</string>
 <key>CFBundleExecutable</key><string>esu</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>${version:-0.1.0}</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>

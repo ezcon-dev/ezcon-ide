@@ -11,12 +11,12 @@ use esu_core::security::{Finding, Level};
 use esu_core::{files, git};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::input::{Editor, Input, Textarea};
+use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
-type Cx<'a> = Context<'a, Esu>;
+pub type Cx<'a> = Context<'a, Esu>;
 
 fn level(l: Level) -> (&'static str, u32) {
     match l {
@@ -28,7 +28,7 @@ fn level(l: Level) -> (&'static str, u32) {
     }
 }
 
-fn change_colour(c: &git::Change) -> (char, u32) {
+pub fn change_colour(c: &git::Change) -> (char, u32) {
     match if c.work == '.' { c.index } else { c.work } {
         '?' | 'A' => ('U', GRN),
         'D' => ('D', RED),
@@ -38,15 +38,15 @@ fn change_colour(c: &git::Change) -> (char, u32) {
     }
 }
 
-fn row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+pub fn row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div().id(id).h(px(24.)).w_full().flex().items_center().gap(px(6.)).px(px(12.)).cursor_pointer().when(on, |d| d.bg(c(SELECT))).hover(|s| s.bg(c(HOVER)))
 }
 
-fn name_of(p: &Path) -> String {
+pub fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn dir_of(p: &Path) -> String {
+pub fn dir_of(p: &Path) -> String {
     p.parent().map(|d| d.display().to_string()).unwrap_or_default()
 }
 
@@ -319,56 +319,6 @@ impl Esu {
             .into_any_element()
     }
 
-    fn git_side(&mut self, cx: &mut Cx) -> AnyElement {
-        let p = self.cur().unwrap();
-        let Some(g) = p.git.clone() else {
-            return div().child(heading("SOURCE CONTROL")).child(note(t("Thư mục này chưa phải kho git.")))
-                .child(div().px(px(14.)).child(button("git-init", t("Khởi tạo kho git"), false).on_click(cx.listener(|this, _, w, cx| this.terminal(Some("git init -b main"), "git init", w, cx))))).into_any_element();
-        };
-        let staged: Vec<_> = g.files.iter().filter(|f| f.staged()).cloned().collect();
-        let work: Vec<_> = g.files.iter().filter(|f| f.unstaged()).cloned().collect();
-        let mut rows: Vec<(bool, Option<git::Change>)> = vec![];
-        for (s, v) in [(true, &staged), (false, &work)] {
-            if !v.is_empty() {
-                rows.push((s, None));
-                rows.extend(v.iter().map(|x| (s, Some(x.clone()))));
-            }
-        }
-        let (n, counts) = (rows.len(), (staged.len(), work.len()));
-        let sync = |up: u32, down: u32| if up + down > 0 { format!("  ↑{up} ↓{down}") } else { String::new() };
-        div().size_full().flex().flex_col()
-            .child(div().flex().items_center().justify_between().pr(px(8.)).child(heading("SOURCE CONTROL")).child(div().flex()
-                .child(icon_button("git-pull", I::ArrowDownToLine, "Pull").on_click(cx.listener(|this, _, w, cx| this.terminal(Some("git pull --ff-only"), "git pull", w, cx))))
-                .child(icon_button("git-push", I::ArrowUpFromLine, "Push").on_click(cx.listener(|this, _, w, cx| this.terminal(Some("git push"), "git push", w, cx))))))
-            .child(div().px(px(12.)).flex().flex_col().gap(px(6.)).child(Textarea::new(&self.commit_input))
-                .child(button("commit", tr!("Commit vào {}", g.branch), true).on_click(cx.listener(|this, _, w, cx| this.commit(w, cx)))))
-            .child(note(format!("{}{}{}", g.branch, sync(g.ahead, g.behind), if g.files.is_empty() { t(", không có thay đổi") } else { "" })))
-            .child(uniform_list("changes", n, cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
-                range.map(|i| {
-                    let (s, f) = &rows[i];
-                    let s = *s;
-                    let Some(f) = f else {
-                        let label = if s { tr!("Đã stage ({})", counts.0) } else { tr!("Thay đổi ({})", counts.1) };
-                        return row(("change", i), false).cursor_default().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(label))
-                            .child(icon_button(("stage-all", i), if s { I::Minus } else { I::Plus }, if s { t("Bỏ stage tất cả") } else { t("Stage tất cả") })
-                                .on_click(cx.listener(move |this, _, _, cx| this.git(cx, move |r| if s { git::unstage(r, Path::new(".")) } else { git::stage(r, Path::new(".")) }))));
-                    };
-                    let (path, path2) = (f.path.clone(), f.path.clone());
-                    let (m, k) = change_colour(&git::Change { work: if s { '.' } else { f.work }, ..f.clone() });
-                    row(("change", i), false).pl(px(18.))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_diff(path.clone(), s, cx)))
-                        .child(file_icon(&f.path, 14.)).child(div().flex_none().max_w(px(150.)).truncate().child(name_of(&f.path))).child(faint(dir_of(&f.path)).flex_1())
-                        .child(icon_button(("stage", i), if s { I::Minus } else { I::Plus }, if s { t("Bỏ stage") } else { "Stage" }).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let p = path2.clone();
-                            this.git(cx, move |r| if s { git::unstage(r, &p) } else { git::stage(r, &p) });
-                        })))
-                        .child(div().w(px(12.)).text_size(px(11.)).text_color(c(k)).child(m.to_string()))
-                }).collect()
-            })).flex_1())
-            .into_any_element()
-    }
-
     fn debug_side(&mut self, cx: &mut Cx) -> AnyElement {
         let p = self.cur().unwrap();
         let act = |id: &'static str, i: I, l: &'static str, cmd: Cmd, cx: &mut Cx| icon_button(id, i, l).on_click(cx.listener(move |this, _, w, cx| this.run(cmd, w, cx)));
@@ -444,7 +394,7 @@ impl Esu {
 
     // ---- Vùng editor ----
 
-    fn editor_area(&mut self, _: &mut Window, cx: &mut Cx) -> AnyElement {
+    fn editor_area(&mut self, window: &mut Window, cx: &mut Cx) -> AnyElement {
         let Some(p) = self.cur() else { return self.welcome(cx) };
         if p.tabs.is_empty() {
             return self.welcome(cx);
@@ -453,8 +403,8 @@ impl Esu {
             let on = i == p.tab;
             let (name, colour, dirty) = match x {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
-                Tab::Diff(d) => (format!("{} ({})", name_of(&d.path), if d.staged { t("đã stage") } else { t("thay đổi") }), INK, false),
-                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into() }, INK, false),
+                Tab::Diff(d) => (format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }), INK, false),
+                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into() }, INK, false),
             };
             div().id(("tab", i)).role(Role::Tab).aria_label(name.clone()).h_full().flex_none().flex().items_center().gap(px(8.)).pl(px(14.)).pr(px(6.)).border_r_1().border_color(c(LINE)).cursor_pointer().relative()
                 .when(on, |d| d.child(div().absolute().left_0().right_0().top_0().h(px(2.)).bg(c(ACC))))
@@ -485,6 +435,11 @@ impl Esu {
             Tab::Page(Page::Security) => self.security_page(cx),
             Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
             Tab::Page(Page::Overview) => self.overview(cx),
+            Tab::Page(Page::Graph) => {
+                let l = self.layout;
+                let width = f32::from(window.viewport_size().width) - RAIL - if self.side_open { l.side } else { 0. } - if self.chat_open { l.chat } else { 0. };
+                self.graph_page(width, cx)
+            }
             Tab::Page(Page::Processes) => self.processes(cx),
             Tab::Page(Page::Settings) => self.settings(cx),
             Tab::Page(Page::Extensions) => self.extensions_page(cx),
@@ -529,7 +484,7 @@ impl Esu {
         let n = rows.len();
         uniform_list("diff", n, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             let Some(Tab::Diff(d)) = this.cur().and_then(|p| p.tabs.get(p.tab)) else { return vec![] };
-            let staged = d.staged;
+            let (staged, old) = (d.staged, d.commit.is_some());
             range.filter_map(|i| {
                 let (h, l, a, b) = *rows.get(i)?;
                 let hunk = d.hunks.get(h)?;
@@ -538,11 +493,11 @@ impl Esu {
                         let (h1, h2) = (hunk.clone(), hunk.clone());
                         div().id(("dl", i)).h(px(30.)).w_full().flex().items_center().gap(px(8.)).px(px(14.)).bg(c(SIDE)).border_t_1().border_color(c(LINE))
                             .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(hunk.header.clone()))
-                            .when(!staged, |d| d.child(button(("discard", i), t("Bỏ đoạn này"), false).h(px(22.)).on_click(cx.listener(move |this, _, w, cx| this.discard(h1.clone(), w, cx)))))
-                            .child(button(("hunk", i), if staged { t("Bỏ stage") } else { t("Stage đoạn này") }, false).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                            .when(!staged && !old, |d| d.child(button(("discard", i), t("Bỏ đoạn này"), false).h(px(22.)).on_click(cx.listener(move |this, _, w, cx| this.discard(h1.clone(), w, cx)))))
+                            .when(!old, |d| d.child(button(("hunk", i), if staged { t("Bỏ stage") } else { t("Stage đoạn này") }, false).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
                                 let h = h2.clone();
                                 this.git(cx, move |r| if staged { git::unstage_hunk(r, &h) } else { git::stage_hunk(r, &h) });
-                            })))
+                            }))))
                     }
                     Some(l) => {
                         let s = hunk.lines.get(l)?;
@@ -791,7 +746,7 @@ impl Esu {
     fn palette(&self, cx: &mut Cx) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let n = p.shown.len();
-        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::Market | Mode::NewAccount);
+        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::Market | Mode::NewAccount | Mode::NewBranch);
         let list = uniform_list("palette-list", n, cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             let Some(p) = &this.palette else { return vec![] };
             range.filter_map(|i| {

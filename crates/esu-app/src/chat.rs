@@ -79,6 +79,30 @@ fn questions(input: &Value, window: &mut Window, cx: &mut Context<Esu>) -> Vec<Q
     }).collect()
 }
 
+pub struct Model {
+    pub value: String,
+    /// Tên đầy đủ của model đứng sau `value`.
+    pub full: String,
+    pub name: String,
+    pub about: String,
+    /// Bản cũ, nằm trong "Thêm model".
+    pub old: bool,
+}
+
+pub struct ModelMenu {
+    pub more: bool,
+    /// Dòng đang sáng.
+    pub pick: String,
+    pub scroll: ScrollHandle,
+}
+
+/// Tên mức suy nghĩ như Claude Code hiện.
+pub fn effort_name(e: &str) -> String {
+    if e == "xhigh" { return "Extra high".into() }
+    let mut c = e.chars();
+    c.next().map(|x| x.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 impl Esu {
     fn chat_mut(&mut self) -> Option<&mut Chat> {
         self.cur_mut().map(|p| &mut p.chat)
@@ -638,12 +662,14 @@ impl Esu {
             Act::SaveSession => self.save_transcript(cx),
             Act::Clear => self.new_chat(None, cx),
             Act::Model => {
+                // Danh sách do Claude Code trả về; nếu vừa bật thì bảng tự đầy khi có.
                 if !self.wake_agent(cx) { return }
-                let all: Vec<_> = self.models().into_iter().map(|(v, n, d)| (n.into(), d.into(), Pick::Model(v))).collect();
-                if all.is_empty() {
-                    return self.say(t("Claude Code đang khởi động, hãy thử lại sau giây lát"), false, cx);
-                }
-                self.pick(Mode::Pick, t("Chọn model"), all, window, cx);
+                (self.menu, self.chat_open) = (None, true);
+                let now = self.chosen_model();
+                let old = self.models().iter().any(|m| m.old && m.value == now);
+                self.models_menu = Some(ModelMenu { more: old, pick: now, scroll: ScrollHandle::new() });
+                self.chat_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
             }
             Act::Mode => {
                 let all = MODES.iter().map(|(v, n, d)| (t(n).into(), t(d).into(), Pick::ClaudeMode(v))).collect();
@@ -727,18 +753,44 @@ impl Esu {
         false
     }
 
-    /// (giá trị, tên, mô tả).
-    fn models(&self) -> Vec<(String, String, String)> {
+    pub fn models(&self) -> Vec<Model> {
         let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-        self.cur().and_then(|p| p.chat.info.as_ref()).and_then(|i| i["models"].as_array()).into_iter().flatten().map(|m| (s(&m["value"]), s(&m["displayName"]), s(&m["description"]))).collect()
+        self.cur().and_then(|p| p.chat.info.as_ref()).and_then(|i| i["models"].as_array()).into_iter().flatten()
+            .map(|m| Model { value: s(&m["value"]), full: s(&m["resolvedModel"]), name: s(&m["displayName"]), about: s(&m["description"]), old: m["overflow"] == true }).collect()
+    }
+
+    /// Giá trị đang chọn, `default` nếu để Claude Code tự chọn.
+    pub fn chosen_model(&self) -> String {
+        self.cur().and_then(|p| p.saved.claude.model.clone()).unwrap_or_else(|| "default".into())
+    }
+
+    /// Đi lên hoặc xuống trong bảng chọn model.
+    pub fn move_model(&mut self, by: isize, cx: &mut Context<Self>) {
+        let all = self.models();
+        let Some(m) = &mut self.models_menu else { return };
+        let all: Vec<_> = all.into_iter().filter(|x| m.more || !x.old).collect();
+        if all.is_empty() { return }
+        let at = all.iter().position(|x| x.value == m.pick).unwrap_or(0) as isize;
+        let at = (at + by).rem_euclid(all.len() as isize) as usize;
+        m.pick = all[at].value.clone();
+        // Dòng "Thêm model" nằm giữa hai nhóm.
+        m.scroll.scroll_to_item(at + usize::from(all[at].old));
+        cx.notify();
+    }
+
+    pub fn accept_model(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(m) = self.models_menu.take() else { return };
+        let v = value.unwrap_or(m.pick);
+        if v != self.chosen_model() && self.models().iter().any(|x| x.value == v) { self.set_model(v, cx) }
+        cx.notify();
     }
 
     pub fn model_name(&self) -> String {
         let Some(p) = self.cur() else { return String::new() };
         match &p.saved.claude.model {
-            Some(m) => self.models().into_iter().find(|x| x.0 == *m).map_or(m.clone(), |x| x.1),
+            Some(m) => self.models().into_iter().find(|x| x.value == *m).map_or(m.clone(), |x| x.name),
             None if p.chat.model.is_empty() => t("Model mặc định").into(),
-            None => p.chat.model.trim_start_matches("claude-").into(),
+            None => self.models().into_iter().find(|x| x.value != "default" && x.full == p.chat.model).map_or_else(|| p.chat.model.trim_start_matches("claude-").into(), |x| x.name),
         }
     }
 

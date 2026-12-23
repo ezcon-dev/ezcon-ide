@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -173,15 +174,247 @@ pub fn unstage(root: &Path, path: &Path) -> Result<()> {
     run(c.arg(path)).map(drop)
 }
 
-/// Nhánh cục bộ, mới dùng trước.
-pub fn branches(root: &Path) -> Result<Vec<String>> {
-    let out = run(git(root).args(["branch", "--format=%(refname:short)", "--sort=-committerdate"]))?;
-    Ok(String::from_utf8_lossy(&out).lines().map(str::to_string).collect())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
 }
 
-/// Git tự từ chối nếu việc chuyển làm mất thay đổi chưa commit.
-pub fn switch(root: &Path, branch: &str) -> Result<()> {
-    run(git(root).args(["switch", "--no-guess", "--", branch])).map(drop)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub name: String,
+    pub kind: RefKind,
+    /// Commit mà nhánh hay thẻ này trỏ tới.
+    pub commit: String,
+    /// Nhánh đang làm việc.
+    pub head: bool,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Nhánh trên remote mà nhánh này theo dõi đã bị xoá.
+    pub gone: bool,
+}
+
+/// Nhánh cục bộ, nhánh trên remote và thẻ; nhánh đang làm việc đứng đầu, rồi tới mới dùng trước.
+pub fn refs(root: &Path) -> Result<Vec<Ref>> {
+    let format = "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)";
+    let out = run(git(root).args(["for-each-ref", "--sort=-creatordate", format, "refs/heads", "refs/remotes", "refs/tags"]))?;
+    let mut v: Vec<_> = String::from_utf8_lossy(&out).lines().filter_map(parse_ref).collect();
+    v.sort_by_key(|r| !r.head);
+    Ok(v)
+}
+
+fn parse_ref(line: &str) -> Option<Ref> {
+    let f: Vec<_> = line.split('\0').collect();
+    let [head, name, id, peeled, upstream, track, symref] = f[..] else { return None };
+    let (kind, name) = [(RefKind::Local, "refs/heads/"), (RefKind::Remote, "refs/remotes/"), (RefKind::Tag, "refs/tags/")].into_iter().find_map(|(k, p)| Some((k, name.strip_prefix(p)?)))?;
+    // `origin/HEAD` chỉ là tên khác của một nhánh đã có trong danh sách.
+    if !symref.is_empty() {
+        return None;
+    }
+    let count = |key: &str| track.split(", ").find_map(|t| t.strip_prefix(key)?.trim().parse().ok()).unwrap_or(0);
+    Some(Ref {
+        name: name.into(),
+        kind,
+        commit: if peeled.is_empty() { id } else { peeled }.into(),
+        head: head == "*",
+        upstream: (!upstream.is_empty()).then(|| upstream.into()),
+        ahead: count("ahead"),
+        behind: count("behind"),
+        gone: track == "gone",
+    })
+}
+
+/// Chuyển nhánh. Git tự từ chối nếu việc này làm mất thay đổi chưa commit.
+/// Nhánh trên remote thì chuyển sang nhánh cục bộ cùng tên, tạo mới nếu chưa có.
+pub fn switch(root: &Path, name: &str, kind: RefKind) -> Result<()> {
+    let mut c = git(root);
+    c.arg("switch");
+    if kind == RefKind::Remote {
+        let local = name.split_once('/').map_or(name, |x| x.1);
+        if git(root).args(["show-ref", "--verify", "-q", &format!("refs/heads/{local}")]).status()?.success() {
+            c.args(["--no-guess", local]);
+        } else {
+            c.args(["--track", name]);
+        }
+    } else {
+        c.args(["--no-guess", name]);
+    }
+    run(&mut c).map(drop)
+}
+
+/// Tạo nhánh ở `from` (mặc định là commit hiện tại) rồi chuyển sang đó.
+pub fn create_branch(root: &Path, name: &str, from: Option<&str>) -> Result<()> {
+    if git(root).args(["check-ref-format", "--branch", name]).output()?.status.success() {
+        return run(git(root).args(["switch", "--no-track", "-c", name]).args(from)).map(drop);
+    }
+    bail!("Tên nhánh không hợp lệ")
+}
+
+/// Xoá nhánh cục bộ. Git từ chối nếu nhánh còn commit chưa gộp đi đâu.
+pub fn delete_branch(root: &Path, name: &str) -> Result<()> {
+    run(git(root).args(["branch", "-d", "--", name])).map(drop)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub time: i64,
+    pub subject: String,
+}
+
+/// Một nét trong graph. `x` là số cột; `y` là 0 (mép trên), 1 (giữa) hoặc 2 (mép dưới) của dòng.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub from: (u16, u8),
+    pub to: (u16, u8),
+    pub colour: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub column: u16,
+    pub colour: u16,
+    pub lines: Vec<Line>,
+}
+
+impl Node {
+    pub fn width(&self) -> u16 {
+        self.lines.iter().map(|l| l.from.0.max(l.to.0)).max().unwrap_or(0).max(self.column) + 1
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct History {
+    pub head: Option<String>,
+    pub refs: Vec<Ref>,
+    pub commits: Vec<Commit>,
+    /// Cách vẽ từng commit, cùng thứ tự với `commits`.
+    pub nodes: Vec<Node>,
+    pub limit: usize,
+    /// Còn commit cũ hơn chưa đọc.
+    pub more: bool,
+}
+
+/// Lịch sử của mọi nhánh. Trả lại `old` nếu không có gì đổi, để khỏi đọc lại commit.
+pub fn history(root: &Path, limit: usize, old: Option<Arc<History>>) -> Result<Arc<History>> {
+    let refs = refs(root)?;
+    let head = git(root).args(["rev-parse", "-q", "--verify", "HEAD"]).output()?;
+    let head = head.status.success().then(|| String::from_utf8_lossy(&head.stdout).trim().to_string());
+    if let Some(o) = old.filter(|o| o.limit == limit && o.head == head && o.refs == refs) {
+        return Ok(o);
+    }
+    let mut c = git(root);
+    c.args(["log", "-z", "--topo-order", "--format=%H%x00%P%x00%an%x00%at%x00%s", "--branches", "--remotes", "--tags"]).arg(format!("-n{}", limit + 1));
+    if head.is_some() {
+        c.arg("HEAD");
+    }
+    let out = if head.is_none() && refs.is_empty() { vec![] } else { run(c.arg("--"))? };
+    let mut commits = parse_log(&String::from_utf8_lossy(&out));
+    let more = commits.len() > limit;
+    commits.truncate(limit);
+    let nodes = layout(&commits);
+    Ok(Arc::new(History { head, refs, commits, nodes, limit, more }))
+}
+
+fn parse_log(text: &str) -> Vec<Commit> {
+    let f: Vec<_> = text.split('\0').collect();
+    f.chunks_exact(5).map(|f| Commit {
+        id: f[0].into(),
+        parents: f[1].split_whitespace().map(Into::into).collect(),
+        author: f[2].into(),
+        time: f[3].parse().unwrap_or(0),
+        subject: f[4].into(),
+    }).collect()
+}
+
+/// Xếp cột cho graph. Mỗi cột đang mở chờ một commit; commit nằm ở cột đầu tiên chờ nó,
+/// cha thứ nhất đi tiếp trong cột đó, các cha còn lại rẽ sang cột khác.
+fn layout(commits: &[Commit]) -> Vec<Node> {
+    fn free(lanes: &mut Vec<Option<(&str, u16)>>) -> usize {
+        lanes.iter().position(Option::is_none).unwrap_or_else(|| {
+            lanes.push(None);
+            lanes.len() - 1
+        })
+    }
+    let mut lanes: Vec<Option<(&str, u16)>> = vec![];
+    let mut colours = 0..;
+    commits.iter().map(|c| {
+        let mut lines = vec![];
+        let waiting = lanes.iter().position(|l| l.is_some_and(|l| l.0 == c.id));
+        let (at, colour) = match waiting {
+            Some(i) => (i, lanes[i].unwrap().1),
+            None => (free(&mut lanes), colours.next().unwrap_or(0)),
+        };
+        let mut line = |a: (usize, u8), b: (usize, u8), colour| lines.push(Line { from: (a.0 as u16, a.1), to: (b.0 as u16, b.1), colour });
+        for (i, l) in lanes.iter_mut().enumerate() {
+            let Some((id, k)) = *l else { continue };
+            if id == c.id {
+                line((i, 0), (at, 1), k);
+                *l = None;
+            } else {
+                line((i, 0), (i, 2), k);
+            }
+        }
+        for (n, p) in c.parents.iter().enumerate() {
+            let to = if n == 0 {
+                lanes[at] = Some((p, colour));
+                at
+            } else {
+                lanes.iter().position(|l| l.is_some_and(|l| l.0 == p)).unwrap_or_else(|| {
+                    let i = free(&mut lanes);
+                    lanes[i] = Some((p, colours.next().unwrap_or(0)));
+                    i
+                })
+            };
+            line((at, 1), (to, 2), lanes[to].unwrap().1);
+        }
+        while lanes.last() == Some(&None) {
+            lanes.pop();
+        }
+        Node { column: at as u16, colour, lines }
+    }).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detail {
+    pub parent: Option<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub message: String,
+    /// So với cha thứ nhất.
+    pub files: Vec<(char, PathBuf)>,
+}
+
+fn compare(root: &Path, parent: Option<&str>, id: &str, how: &[&str]) -> Command {
+    let mut c = git(root);
+    c.args(["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"]).args(how).args(parent).arg(id);
+    c
+}
+
+pub fn detail(root: &Path, id: &str) -> Result<Detail> {
+    let out = run(git(root).args(["show", "-s", "--format=%P%x00%an%x00%ae%x00%at%x00%B", id, "--"]))?;
+    let out = String::from_utf8_lossy(&out);
+    let f: Vec<_> = out.splitn(5, '\0').collect();
+    let [parents, author, email, time, message] = f[..] else { bail!("Không đọc được commit {id}") };
+    let parent = parents.split_whitespace().next().map(str::to_string);
+    let list = run(&mut compare(root, parent.as_deref(), id, &["--name-status", "-z"]))?;
+    let list = String::from_utf8_lossy(&list);
+    let list: Vec<_> = list.split('\0').collect();
+    let files = list.chunks_exact(2).filter_map(|x| Some((x[0].chars().next()?, x[1].into()))).collect();
+    Ok(Detail { parent, author: author.into(), email: email.into(), time: time.parse().unwrap_or(0), message: message.trim().into(), files })
+}
+
+/// Thay đổi của một file trong commit `id`, so với `parent`.
+pub fn commit_diff(root: &Path, parent: Option<&str>, id: &str, path: &Path) -> Result<Vec<Hunk>> {
+    let mut only = std::ffi::OsString::from(":(top,literal)");
+    only.push(path);
+    let out = run(compare(root, parent, id, &["-p", "-U3"]).arg("--").arg(only))?;
+    Ok(parse_diff(&String::from_utf8_lossy(&out)))
 }
 
 pub fn commit(root: &Path, message: &str) -> Result<()> {
@@ -238,6 +471,79 @@ mod tests {
         commit(&d, "chỉ B").unwrap();
         assert_eq!(status(&d).unwrap().files, []);
         assert!(commit(&d, " ").is_err());
+    }
+
+    fn save(d: &Path, name: &str, text: &str) {
+        std::fs::write(d.join(name), text).unwrap();
+        stage(d, Path::new(name)).unwrap();
+        commit(d, name).unwrap();
+    }
+
+    #[test]
+    fn branches_and_graph() {
+        let d = repo();
+        assert!(history(&d, 10, None).unwrap().commits.is_empty());
+        save(&d, "a", "1");
+        create_branch(&d, "tính-năng/x", None).unwrap();
+        save(&d, "b", "1");
+        switch(&d, "main", RefKind::Local).unwrap();
+        save(&d, "c", "1");
+        assert!(delete_branch(&d, "tính-năng/x").is_err(), "còn commit chưa gộp");
+        assert!(create_branch(&d, "-f", None).is_err());
+        assert!(create_branch(&d, "a b", None).is_err());
+        run(git(&d).args(["merge", "-q", "--no-edit", "tính-năng/x"])).unwrap();
+        run(git(&d).args(["tag", "-a", "v1", "-m", "v1"])).unwrap();
+
+        let h = history(&d, 10, None).unwrap();
+        assert_eq!((h.commits.len(), h.more), (4, false));
+        assert_eq!(h.commits[0].parents.len(), 2);
+        assert_eq!(h.head.as_deref(), Some(&*h.commits[0].id));
+        assert!(h.refs.iter().any(|r| r.name == "main" && r.head && r.commit == h.commits[0].id));
+        assert!(h.refs.iter().any(|r| r.kind == RefKind::Tag && r.commit == h.commits[0].id), "thẻ có chú thích trỏ tới commit");
+        assert_eq!(h.nodes.iter().map(Node::width).max(), Some(2));
+        assert_eq!(h.nodes.last().unwrap().column, 0);
+        assert!(Arc::ptr_eq(&h, &history(&d, 10, Some(h.clone())).unwrap()));
+        let short = history(&d, 2, Some(h.clone())).unwrap();
+        assert_eq!((short.commits.len(), short.more), (2, true));
+
+        let m = detail(&d, &h.commits[0].id).unwrap();
+        assert_eq!(m.files, [('A', PathBuf::from("b"))]);
+        let first = detail(&d, &h.commits[3].id).unwrap();
+        assert_eq!((first.parent.as_deref(), first.message.as_str()), (None, "a"));
+        assert_eq!(commit_diff(&d, None, &h.commits[3].id, Path::new("a")).unwrap()[0].lines[0], "+1");
+        assert_eq!(commit_diff(&d, m.parent.as_deref(), &h.commits[0].id, Path::new("b")).unwrap().len(), 1);
+        delete_branch(&d, "tính-năng/x").unwrap();
+
+        // Nhánh chỉ có trên remote: chuyển sang thì tạo nhánh cục bộ theo dõi nó.
+        let e = crate::files::test_dir("git-clone");
+        run(git(&d).args(["branch", "xa/1"])).unwrap();
+        run(Command::new("git").args(["clone", "-q"]).arg(&d).arg(e.join("r"))).unwrap();
+        let e = e.join("r");
+        assert!(refs(&e).unwrap().iter().all(|r| r.name != "origin/HEAD" && r.name != "origin"));
+        switch(&e, "origin/xa/1", RefKind::Remote).unwrap();
+        assert_eq!(status(&e).unwrap().branch, "xa/1");
+        switch(&e, "origin/main", RefKind::Remote).unwrap();
+        let main = refs(&e).unwrap().into_iter().find(|r| r.head).unwrap();
+        assert_eq!((main.name.as_str(), main.upstream.as_deref()), ("main", Some("origin/main")));
+    }
+
+    #[test]
+    fn graph_lines_join_up() {
+        let c = |id: &str, parents: &str| Commit { id: id.into(), parents: parents.split_whitespace().map(Into::into).collect(), author: String::new(), time: 0, subject: String::new() };
+        // Hai nhánh rời, gộp ba cha, và một cha nằm ngoài phần đã đọc.
+        let all = [c("m", "a b c"), c("x", "b"), c("a", "r"), c("b", "r"), c("c", "b"), c("r", ""), c("z", "ngoài"), c("y", "")];
+        let nodes = layout(&all[..]);
+        for w in nodes.windows(2) {
+            let ends = |n: &Node, y: u8| {
+                let mut v: Vec<_> = n.lines.iter().flat_map(|l| [l.from, l.to]).filter(|p| p.1 == y).map(|p| p.0).collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            assert_eq!(ends(&w[0], 2), ends(&w[1], 0));
+        }
+        assert_eq!(parse_ref("*\0refs/heads/x\0i\0\0origin/x\0ahead 2, behind 3\0").map(|r| (r.ahead, r.behind, r.gone)), Some((2, 3, false)));
+        assert!(parse_ref(" \0refs/heads/x\0i\0\0origin/x\0gone\0").unwrap().gone);
     }
 
     #[test]

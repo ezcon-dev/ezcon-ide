@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3138"/><stop offset="1" stop-color="#121417"/></linearGradient>
+    <linearGradient id="e" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffa477"/><stop offset="1" stop-color="#ff7d4d"/></linearGradient>
+  </defs>
+  <!-- Lưới biểu tượng macOS: nền 824x824 giữa khung 1024 -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="103" y="103" width="818" height="818" rx="183" fill="none" stroke="#ffffff" stroke-opacity=".10" stroke-width="6"/>
+  <!-- Chữ E ghép từ ba dòng mã, con trỏ nằm ở dòng giữa -->
+  <g transform="translate(512 512) scale(1.16) translate(-520 -512)">
+  <path fill="url(#e)" d="M356 296H684a46 46 0 0 1 0 92H402V466H548a46 46 0 0 1 0 92H402V636H684a46 46 0 0 1 0 92H356a46 46 0 0 1-46-46V342a46 46 0 0 1 46-46Z"/>
+  <rect x="650" y="442" width="52" height="140" rx="16" fill="#f4f6f8"/>
+  </g>
+</svg>

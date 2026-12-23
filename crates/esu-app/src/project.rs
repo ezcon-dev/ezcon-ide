@@ -34,6 +34,8 @@ pub struct FileTab {
 pub struct DiffTab {
     pub path: PathBuf,
     pub staged: bool,
+    /// Diff của một commit cũ: mã commit và cha của nó.
+    pub commit: Option<(String, Option<String>)>,
     pub hunks: Vec<git::Hunk>,
 }
 
@@ -52,6 +54,8 @@ pub enum Page {
     /// Kết quả quét mã nguồn.
     Code(codescan::Kind),
     Overview,
+    /// Lịch sử commit của mọi nhánh.
+    Graph,
     Processes,
     Settings,
     Extensions,
@@ -166,6 +170,11 @@ pub struct Project {
     pub rows: Vec<Row>,
     pub index: Option<Rc<Vec<String>>>,
     pub git: Option<git::Status>,
+    /// Nhánh và graph; chỉ đọc khi khung Git hoặc trang graph đang mở.
+    pub history: Option<Arc<git::History>>,
+    pub history_limit: usize,
+    /// Commit đang xem. `None` ở trong là đang đọc.
+    pub commit: Option<(String, Option<Result<git::Detail, String>>)>,
     pub terms: Vec<(u64, Entity<TermView>)>,
     pub term: usize,
     pub chat: Chat,
@@ -201,6 +210,9 @@ impl Project {
             rows: vec![],
             index: None,
             git: None,
+            history: None,
+            history_limit: crate::git_view::PAGE,
+            commit: None,
             terms: vec![],
             term: 0,
             chat: Chat { session: saved.session.clone(), ..Default::default() },

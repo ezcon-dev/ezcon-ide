@@ -7,6 +7,7 @@ mod chat_view;
 mod cli;
 mod ext;
 mod file_icon;
+mod git_view;
 mod i18n;
 mod link;
 mod pages;

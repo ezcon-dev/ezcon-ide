@@ -1,6 +1,6 @@
 //! Vẽ khung Claude Code.
 use crate::app::*;
-use crate::chat::{Act, Entry, MODES};
+use crate::chat::{Act, Entry, MODES, Model, effort_name};
 use crate::i18n::{t, tr};
 use crate::project::*;
 use crate::file_icon::file_icon;
@@ -140,16 +140,58 @@ impl Esu {
             .child(icon(if open { I::ChevronDown } else { I::ChevronRight }, 11., MUT)).child(icon(i, 12., MUT)).child(div().flex_none().child(name)).child(div().min_w_0().truncate().font_family(MONO).child(line))
     }
 
+    /// Thanh trượt mức suy nghĩ: bấm vào một nấc, hoặc giữ chuột và kéo.
     fn effort_slider(&self, cx: &mut Cx) -> impl IntoElement {
         let (all, now) = (self.efforts(), self.effort());
-        let at = all.iter().position(|e| *e == now);
-        div().flex().items_center().gap(px(3.)).children(all.into_iter().enumerate().map(|(i, e)| {
-            let label = SharedString::from(e.clone());
-            div().id(("effort", i)).role(Role::RadioButton).aria_label(label.clone()).w(px(16.)).h(px(14.)).flex().items_center().cursor_pointer()
-                .tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx))
-                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.set_effort(e.clone(), cx) }))
-                .child(div().w_full().h(px(5.)).rounded(px(2.)).bg(c(if at.is_some_and(|a| i <= a) { ACC } else { 0x474d55 })))
-        }))
+        let (n, at) = (all.len(), all.iter().position(|e| *e == now));
+        const STEP: f32 = 15.;
+        div().id("effort").role(Role::RadioGroup).aria_label("Effort").relative().flex_none().h(px(18.)).w(px(STEP * n as f32 + 4.)).px(px(2.)).rounded_full().bg(c(0x3a4048)).flex()
+            .children(at.map(|a| div().absolute().left_0().top_0().h_full().w(px(STEP * (a + 1) as f32 + 4.)).rounded_full().bg(c(BLUE).opacity(0.7))))
+            .children(all.into_iter().enumerate().map(|(i, e)| {
+                let (label, drag, on) = (SharedString::from(effort_name(&e)), e.clone(), at == Some(i));
+                div().id(("effort", i)).role(Role::RadioButton).aria_label(label.clone()).w(px(STEP)).h_full().flex().items_center().justify_center().cursor_pointer()
+                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); if this.effort() != e { this.set_effort(e.clone(), cx) } }))
+                    .on_mouse_move(cx.listener(move |this, m: &MouseMoveEvent, _, cx| if m.dragging() && this.effort() != drag { this.set_effort(drag.clone(), cx) }))
+                    .child(if on { div().size(px(15.)).flex_none().rounded_full().bg(rgb(0xffffff)).shadow_sm() } else { div().size(px(4.)).rounded_full().bg(c(INK).opacity(0.35)) })
+            }))
+    }
+
+    /// Bảng chọn model và mức suy nghĩ, nổi ngay trên ô nhập.
+    fn model_menu(&self, cx: &mut Cx) -> Option<AnyElement> {
+        let m = self.models_menu.as_ref()?;
+        let (all, now) = (self.models(), self.chosen_model());
+        let old = all.iter().any(|x| x.old);
+        let line = |x: Model, cx: &mut Cx| {
+            let (v, on) = (x.value.clone(), x.value == now);
+            div().id(SharedString::from(format!("model-{}", x.value))).role(Role::MenuItemRadio).aria_label(x.name.clone()).flex_none().mx(px(6.)).px(px(8.)).py(px(5.)).rounded(px(5.)).flex().items_center().gap(px(8.)).cursor_pointer()
+                .when(x.value == m.pick, |d| d.bg(c(SELECT))).hover(|s| s.bg(c(HOVER)))
+                .on_click(cx.listener(move |this, _, _, cx| this.accept_model(Some(v.clone()), cx)))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(x.name)).child(faint(x.about).text_size(px(12.))))
+                .when(on, |d| d.child(icon(I::Check, 15., INK)))
+        };
+        let (older, main): (Vec<_>, Vec<_>) = all.into_iter().partition(|x| x.old);
+        let empty = main.is_empty();
+        let effort = !self.efforts().is_empty();
+        let more = m.more;
+        let mut list = div().id("models").flex_1().min_h_0().overflow_y_scroll().track_scroll(&m.scroll).flex().flex_col().pb(px(4.));
+        for x in main { list = list.child(line(x, cx)) }
+        if old {
+            list = list.child(div().id("models-more").role(Role::Button).aria_label(t("Thêm model")).flex_none().mx(px(6.)).px(px(8.)).h(px(28.)).rounded(px(5.)).flex().items_center().gap(px(6.)).text_color(c(MUT)).cursor_pointer().hover(|s| s.bg(c(HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| { if let Some(m) = &mut this.models_menu { m.more = !m.more } cx.notify() }))
+                .child(t("Thêm model")).child(icon(if more { I::ChevronUp } else { I::ChevronDown }, 12., MUT)));
+        }
+        if more { for x in older { list = list.child(line(x, cx)) } }
+        // Bấm ra ngoài chỉ để đóng bảng, không kích hoạt thứ nằm dưới con trỏ.
+        let menu = div().id("model-menu").role(Role::Menu).aria_label("Model").occlude().w_full().max_w(px(380.)).max_h(px(440.)).flex().flex_col().rounded(px(8.)).bg(c(SIDE)).border_1().border_color(c(0x474d55)).shadow_lg().overflow_hidden()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.models_menu = None; cx.stop_propagation(); cx.notify() }))
+            .child(heading("Model"))
+            .when(empty, |d| d.child(note(t("Claude Code đang khởi động…"))))
+            .child(list)
+            .when(effort, |d| d.child(div().flex_none().mx(px(14.)).py(px(9.)).border_t_1().border_color(c(LINE)).flex().items_center().justify_between()
+                .child(div().flex().gap(px(5.)).child("Effort").child(div().text_color(c(MUT)).child(format!("({})", effort_name(&self.effort())))))
+                .child(self.effort_slider(cx))));
+        Some(deferred(div().absolute().left(px(12.)).right(px(12.)).bottom(relative(1.)).pb(px(6.)).child(menu)).with_priority(1).into_any_element())
     }
 
     fn chat_menu(&self, cx: &mut Cx) -> Option<AnyElement> {
@@ -169,7 +211,7 @@ impl Esu {
                     Some(match m.entries.get(i)? {
                         Entry::Group(g) => line.text_size(px(11.)).text_color(c(MUT)).font_weight(FontWeight::SEMIBOLD).child(*g),
                         Entry::Act(a, name, detail) => go(line, name.clone(), cx).child(div().flex_1().min_w_0().truncate().child(name.clone())).child(faint(detail.clone()).flex_none().max_w(px(150.)))
-                            .when(*a == Act::Effort, |d| d.child(this.effort_slider(cx))),
+                            .when(*a == Act::Effort && !this.efforts().is_empty(), |d| d.child(this.effort_slider(cx))),
                         Entry::Slash(name, about) => go(line, name.clone().into(), cx).child(div().flex_none().child(format!("/{name}"))).child(faint(about.clone()).flex_1()),
                         Entry::File(f) => go(line, f.clone().into(), cx).child(file_icon(std::path::Path::new(f), 13.)).child(div().min_w_0().truncate().child(f.clone())),
                     })
@@ -242,13 +284,16 @@ impl Esu {
             .child(act("c-agents", I::Bot, t("Giao việc cho agent"), Act::Agents, cx))
             .children(pct.map(|n| word("c-ctx", format!("{n:.0}%"), t("Đã dùng bao nhiêu chỗ nhớ của phiên")).when(n >= 80., |d| d.text_color(c(RED))).on_click(cx.listener(|this, _, w, cx| this.show_context(w, cx)))))
             .child(div().flex_1().min_w(px(4.)))
-            .child(word("c-model", if effort.is_empty() { model } else { format!("{model} · {effort}") }, t("Đổi model")).on_click(cx.listener(|this, _, w, cx| this.act(Act::Model, w, cx))))
+            .child(word("c-model", if effort.is_empty() { model } else { format!("{model} {}", effort_name(&effort)) }, t("Đổi model")).when(self.models_menu.is_some(), |d| d.bg(c(SELECT)).text_color(c(INK))).on_click(cx.listener(|this, _, w, cx| this.act(Act::Model, w, cx))))
             .child(word("c-mode", mode.map_or(self.mode().to_string(), |m| t(m.1).into()), t("Chế độ quyền, đổi nhanh bằng ⇧Tab")).text_color(c(if self.mode() == "default" { MUT } else { ACC })).on_click(cx.listener(|this, _, w, cx| this.act(Act::Mode, w, cx))))
             .when(ch.busy, |d| d.child(button("chat-stop", t("Dừng"), false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::StopClaude, w, cx)))))
             .when(!ch.busy, |d| d.child(button("chat-send", t("Gửi"), true).on_click(cx.listener(|this, _, w, cx| this.send_chat(w, cx)))));
         div().id("claude").size_full().flex().flex_col().bg(c(SIDE)).border_l_1().border_color(c(LINE)).child(head).child(list).children(self.chat_menu(cx))
             .on_drop(cx.listener(|this, p: &ExternalPaths, w, cx| this.attach_files(p.paths(), w, cx)))
-            .child(div().flex_none().p(px(12.)).border_t_1().border_color(c(LINE)).flex().flex_col().gap(px(8.))
+            .child(div().relative().flex_none().p(px(12.)).border_t_1().border_color(c(LINE)).flex().flex_col().gap(px(8.))
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| if this.models_menu.is_some() { cx.stop_propagation(); this.move_model(-1, cx) }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| if this.models_menu.is_some() { cx.stop_propagation(); this.move_model(1, cx) }))
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| if this.models_menu.take().is_some() { cx.stop_propagation(); cx.notify() }))
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| if this.menu.is_some() { cx.stop_propagation(); this.move_menu(-1, cx) }))
                 .capture_action(cx.listener(|this, _: &MoveDown, _, cx| if this.menu.is_some() { cx.stop_propagation(); this.move_menu(1, cx) }))
                 .capture_action(cx.listener(|this, _: &IndentInline, w, cx| if this.menu.is_some() { cx.stop_propagation(); this.accept_menu(w, cx) }))
@@ -256,6 +301,10 @@ impl Esu {
                 .capture_action(cx.listener(|this, _: &Escape, _, cx| if this.menu.take().is_some() { cx.stop_propagation(); cx.notify() }))
                 .capture_action(cx.listener(|this, _: &Paste, w, cx| if this.paste(w, cx) { cx.stop_propagation() }))
                 .capture_action(cx.listener(|this, _: &Enter, w, cx| {
+                    if this.models_menu.is_some() {
+                        cx.stop_propagation();
+                        return this.accept_model(None, cx);
+                    }
                     let Some(m) = &this.menu else { return };
                     // Đã gõ đủ tên lệnh thì Enter là gửi luôn.
                     let text = this.chat_input.read(cx).value();
@@ -266,7 +315,7 @@ impl Esu {
                         this.accept_menu(w, cx);
                     }
                 }))
-                .child(chips).children(queue).child(Textarea::new(&self.chat_input)).child(bar))
+                .child(chips).children(queue).child(Textarea::new(&self.chat_input)).child(bar).children(self.model_menu(cx)))
             .into_any_element()
     }
 }

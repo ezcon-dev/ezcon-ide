@@ -1,5 +1,5 @@
 //! Toàn bộ thao tác của IDE. Phần vẽ ở `view.rs`.
-use crate::chat::Menu;
+use crate::chat::{Menu, ModelMenu};
 use crate::ext::Market;
 use crate::i18n::{t, tr};
 use crate::language::Doc;
@@ -43,7 +43,7 @@ pub fn remember_executable() {
 pub enum Cmd {
     QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, Format, Rename, References,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
-    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, SleepProject, RemoveProject,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
     OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode,
 }
@@ -57,7 +57,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 58] = [
+pub const COMMANDS: [(Cmd, &str, &str); 60] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -108,6 +108,8 @@ pub const COMMANDS: [(Cmd, &str, &str); 58] = [
     (Cmd::Language, "Cài đặt: Đổi ngôn ngữ", ""),
     (Cmd::Theme, "Cài đặt: Đổi bộ màu", ""),
     (Cmd::Branch, "Git: Chuyển nhánh", ""),
+    (Cmd::NewBranch, "Git: Tạo nhánh mới", ""),
+    (Cmd::Graph, "Git: Xem graph", ""),
     (Cmd::SleepProject, "Dự án: Cho ngủ", ""),
     (Cmd::RemoveProject, "Dự án: Bỏ khỏi danh sách", ""),
     (Cmd::RefreshTree, "Explorer: Nạp lại", ""),
@@ -141,12 +143,11 @@ pub enum Pick {
     Account(Option<Profile>),
     Connect(Profile),
     Task(tasks::Task),
-    Branch(String),
+    Branch(String, git::RefKind),
     Location(PathBuf, u32, u32),
     Debug(&'static str, PathBuf),
     Session(String),
     Rewind(String),
-    Model(String),
     ClaudeMode(&'static str),
     Insert(String),
     Send(String),
@@ -167,6 +168,7 @@ pub enum Mode {
     NewFile,
     Market,
     NewAccount,
+    NewBranch,
 }
 
 pub struct Palette {
@@ -230,6 +232,15 @@ pub struct Esu {
     pub focus: FocusHandle,
     pub(crate) tx: async_channel::Sender<(u64, Msg)>,
     pub menu: Option<Menu>,
+    /// Bảng chọn model đang mở.
+    pub models_menu: Option<ModelMenu>,
+    /// Khung Git đang mở phần nào: nhánh, graph.
+    pub git_open: [bool; 2],
+    /// Vị trí cuộn của graph trong thanh bên và trong tab.
+    pub graph_scroll: [UniformListScrollHandle; 2],
+    /// Commit làm gốc cho nhánh sắp tạo.
+    pub branch_from: Option<String>,
+    git_soon: Option<Task<()>>,
     /// Gửi kèm tên file đang mở và đoạn đang chọn cho Claude.
     pub include_file: bool,
     pub language: String,
@@ -405,6 +416,11 @@ impl Esu {
             focus: cx.focus_handle(),
             tx,
             menu: None,
+            models_menu: None,
+            git_open: [true; 2],
+            graph_scroll: Default::default(),
+            branch_from: None,
+            git_soon: None,
             include_file: true,
             language: saved.language,
             theme: saved.theme,
@@ -543,7 +559,7 @@ impl Esu {
             p.last = Instant::now();
         }
         self.active = ix;
-        (self.results, self.menu) = (None, None);
+        (self.results, self.menu, self.models_menu) = (None, None, None);
         let p = &mut self.projects[ix];
         p.last = Instant::now();
         let asleep = p.state == State::Asleep;
@@ -953,7 +969,7 @@ impl Esu {
         if matches!(page, Page::Settings | Page::Extensions) {
             self.check_market(window, cx);
         }
-        let overview = page == Page::Overview;
+        let (overview, graph) = (page == Page::Overview, page == Page::Graph);
         if let Some(p) = self.cur_mut() {
             p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Page(x) if *x == page)).unwrap_or_else(|| {
                 p.tabs.push(Tab::Page(page));
@@ -962,6 +978,9 @@ impl Esu {
         }
         if overview {
             self.load_progress(cx);
+        }
+        if graph {
+            self.refresh_git(cx);
         }
         cx.notify();
     }
@@ -991,7 +1010,19 @@ impl Esu {
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.cur() else { return };
         let root = p.root.clone();
-        self.background(p.id, cx, move || git::status(&root).ok(), |this, ix, s, cx| {
+        // Đọc lịch sử tốn hơn đọc trạng thái, nên chỉ làm khi có chỗ đang hiện nó.
+        let want = self.wants_history().then(|| (p.history_limit, p.history.clone()));
+        let work = move || {
+            let s = git::status(&root).ok();
+            let h = want.filter(|_| s.is_some()).map(|(limit, old)| git::history(&root, limit, old));
+            (s, h)
+        };
+        self.background(p.id, cx, work, |this, ix, (s, h), cx| {
+            match h {
+                Some(Ok(h)) => this.projects[ix].history = Some(h),
+                Some(Err(e)) => this.say(format!("Git: {e:#}"), true, cx),
+                None => {}
+            }
             if this.projects[ix].git != s {
                 this.projects[ix].git = s;
                 this.reload_diffs(ix, cx);
@@ -1003,10 +1034,20 @@ impl Esu {
         let p = &self.projects[ix];
         for t in &p.tabs {
             let Tab::Diff(d) = t else { continue };
-            let (root, path, staged) = (p.root.clone(), d.path.clone(), d.staged);
-            self.background(p.id, cx, move || (git::diff(&root, &path, staged), path), move |this, ix, (r, path), _| {
+            let (root, path, staged, commit) = (p.root.clone(), d.path.clone(), d.staged, d.commit.clone());
+            // Commit cũ không đổi: đọc một lần là đủ.
+            if commit.is_some() && !d.hunks.is_empty() { continue }
+            let old = commit.clone();
+            let read = move || {
+                let r = match &old {
+                    Some((id, parent)) => git::commit_diff(&root, parent.as_deref(), id, &path),
+                    None => git::diff(&root, &path, staged),
+                };
+                (r, path)
+            };
+            self.background(p.id, cx, read, move |this, ix, (r, path), _| {
                 let found = this.projects[ix].tabs.iter_mut().find_map(|t| match t {
-                    Tab::Diff(d) if d.path == path && d.staged == staged => Some(d),
+                    Tab::Diff(d) if d.path == path && d.staged == staged && d.commit == commit => Some(d),
                     _ => None,
                 });
                 if let (Some(d), Ok(h)) = (found, r) {
@@ -1016,10 +1057,10 @@ impl Esu {
         }
     }
 
-    pub fn show_diff(&mut self, path: PathBuf, staged: bool, cx: &mut Context<Self>) {
+    pub fn show_diff(&mut self, path: PathBuf, staged: bool, commit: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
         let Some(p) = self.cur_mut() else { return };
-        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.path == path && d.staged == staged)).unwrap_or_else(|| {
-            p.tabs.push(Tab::Diff(DiffTab { path, staged, hunks: vec![] }));
+        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.path == path && d.staged == staged && d.commit == commit)).unwrap_or_else(|| {
+            p.tabs.push(Tab::Diff(DiffTab { path, staged, commit, hunks: vec![] }));
             p.tabs.len() - 1
         });
         self.reload_diffs(self.active, cx);
@@ -1401,6 +1442,13 @@ impl Esu {
                         term::Event::Exited => view.update(cx, |v, _| v.exited = true),
                     }
                 }
+                // Lệnh trong terminal có thể đã đổi git: xem lại khi màn hình vừa yên.
+                if shown && self.wants_history() {
+                    self.git_soon = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(600)).await;
+                        let _ = this.update(cx, |this, cx| this.refresh_git(cx));
+                    }));
+                }
                 // Terminal không hiện thì khỏi chụp lại màn hình.
                 if shown && self.panel_open && self.panel == Panel::Terminal {
                     view.update(cx, |v, cx| v.refresh(cx));
@@ -1662,18 +1710,22 @@ impl Esu {
             Mode::Market => {}
             Mode::NewAccount if !text.is_empty() => self.new_account(&text, window, cx),
             Mode::NewAccount => {}
+            Mode::NewBranch if !text.is_empty() => {
+                let from = self.branch_from.take();
+                self.git(cx, move |r| git::create_branch(r, &text, from.as_deref()));
+            }
+            Mode::NewBranch => {}
             Mode::Pick | Mode::Files => match pick {
                 Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
                 Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
-                Some(Pick::Command(c)) => self.run(c, window, cx),
                 Some(Pick::Account(a)) => self.set_profile(a, cx),
                 Some(Pick::Connect(p)) => self.connect_account(p, cx),
                 Some(Pick::Task(t)) => self.terminal(Some(&t.command), &t.label, window, cx),
-                Some(Pick::Branch(b)) => self.git(cx, move |r| git::switch(r, &b)),
+                Some(Pick::Branch(b, k)) => self.git(cx, move |r| git::switch(r, &b, k)),
+                Some(Pick::Command(c)) => self.run(c, window, cx),
                 Some(Pick::Debug(l, t)) => self.start_debug(l, t, cx),
                 Some(Pick::Session(s)) => self.new_chat(Some(s), cx),
                 Some(Pick::Rewind(u)) => self.rewind(u, cx),
-                Some(Pick::Model(m)) => self.set_model(m, cx),
                 Some(Pick::ClaudeMode(m)) => self.set_mode(m, cx),
                 Some(Pick::Insert(x)) => self.insert_chat(&x, window, cx),
                 Some(Pick::Send(x)) => drop(self.ask(x, cx)),
@@ -1955,10 +2007,14 @@ impl Esu {
                 self.terminal(Some(&c), "claude", window, cx);
             }
             Cmd::Branch => {
-                let all = self.cur().and_then(|p| git::branches(&p.root).ok()).unwrap_or_default();
-                let all = all.into_iter().map(|b| (b.clone().into(), "".into(), Pick::Branch(b))).collect();
+                let refs = self.cur().and_then(|p| git::refs(&p.root).ok()).unwrap_or_default();
+                let mut all: Vec<_> = refs.into_iter().filter(|r| r.kind != git::RefKind::Tag && !r.head)
+                    .map(|r| (r.name.clone().into(), if r.kind == git::RefKind::Remote { "remote" } else { "" }.into(), Pick::Branch(r.name, r.kind))).collect();
+                all.push((t("Tạo nhánh mới…").into(), "".into(), Pick::Command(Cmd::NewBranch)));
                 self.pick(Mode::Pick, t("Chuyển sang nhánh"), all, window, cx);
             }
+            Cmd::NewBranch => self.new_branch(None, window, cx),
+            Cmd::Graph => self.page(Page::Graph, window, cx),
             Cmd::SleepProject => {
                 if !self.projects.is_empty() {
                     self.sleep(self.active, cx);
@@ -1995,6 +2051,7 @@ impl Esu {
             Cmd::StepIn => self.step("stepIn", cx),
             Cmd::StepOut => self.step("stepOut", cx),
             Cmd::Breakpoint => self.toggle_breakpoint(cx),
+            Cmd::Dismiss if self.models_menu.is_some() => self.models_menu = None,
             Cmd::Dismiss if self.menu.is_some() => self.menu = None,
             Cmd::Dismiss => self.dismiss(window, cx),
         }

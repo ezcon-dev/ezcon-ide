@@ -8,7 +8,7 @@ Ngày lập: 2026-12-23. Trạng thái: bản chạy được đầu tiên, xem 
 |---|---|
 | Nhiều dự án, explorer, tab, lưu, mở nhanh, bảng lệnh, tìm kiếm | Chạy được |
 | Terminal, task (`package.json`, `Makefile`...) | Chạy được |
-| Git: stage theo file và theo đoạn, commit, diff, chuyển nhánh | Chạy được |
+| Git: stage theo file và theo đoạn, commit, diff; danh sách nhánh (tạo, chuyển, gộp, xoá), graph mọi nhánh, chi tiết và diff của từng commit | Chạy được |
 | Language server | Đã thử với clangd. 12 server còn lại có cấu hình nhưng chưa thử |
 | Debug | Đã thử với lldb-dap (C). Python cần cài debugpy, chưa thử |
 | Claude Code theo tài khoản: xin quyền, câu hỏi nhiều lựa chọn, duyệt kế hoạch, model, mức suy nghĩ, chế độ quyền, đính kèm, `/` và `@`, lịch sử, đánh dấu, quay lại code và hội thoại, MCP | Chạy được |
