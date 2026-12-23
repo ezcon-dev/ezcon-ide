@@ -2,6 +2,7 @@
 //! IDE không đọc hay lưu token: mỗi dự án chỉ khác nhau ở `CLAUDE_CONFIG_DIR`.
 use crate::account::Profile;
 use crate::process::Managed;
+use crate::touch::{self, Touch};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,8 +22,10 @@ pub enum Event {
     User { uuid: String },
     /// Tin trả lời của Claude, giữ `uuid` để cắt hội thoại tại đó.
     Reply { uuid: String },
-    Tool { id: String, name: String, detail: String },
-    ToolResult { id: String, text: String, error: bool },
+    /// `about`: một dòng nói bước này làm gì, nếu công cụ có.
+    Tool { id: String, name: String, detail: String, about: String, touches: Vec<Touch> },
+    /// `lines`: số dòng của kết quả trước khi cắt bớt.
+    ToolResult { id: String, text: String, error: bool, lines: usize, touches: Vec<Touch> },
     /// `always`: các quy tắc Claude Code đề nghị lưu cho dự án này.
     Permission { id: String, tool: String, detail: String, input: Value, always: Value },
     /// Trả lời của một lệnh gửi bằng `control`.
@@ -202,14 +205,19 @@ fn base64(b: &[u8]) -> String {
     s
 }
 
-fn result_text(v: &Value) -> String {
+fn about(input: &Value) -> String {
+    ["description", "pattern", "query", "url", "skill"].iter().find_map(|k| input[*k].as_str()).and_then(|s| s.lines().next()).unwrap_or("").chars().take(200).collect()
+}
+
+fn result_text(v: &Value) -> (String, usize) {
     let s = match v {
         Value::String(s) => s.clone(),
         Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     };
     // Bản đầy đủ nằm trong lịch sử của Claude Code; ở đây chỉ để xem nhanh.
-    if s.chars().count() > 8000 { format!("{}\n…", s.chars().take(8000).collect::<String>()) } else { s }
+    let lines = s.lines().count();
+    (if s.chars().count() > 8000 { format!("{}\n…", s.chars().take(8000).collect::<String>()) } else { s }, lines)
 }
 
 /// Dùng chung cho luồng trực tiếp và file lịch sử.
@@ -234,7 +242,7 @@ pub fn parse(v: &Value) -> Vec<Event> {
             let mut out: Vec<_> = v["message"]["content"].as_array().into_iter().flatten().filter_map(|b| match b["type"].as_str() {
                 Some("text") => Some(Event::Text(s(&b["text"]))),
                 Some("thinking") => Some(Event::Thinking(s(&b["thinking"]))).filter(|_| b["thinking"].as_str().is_some_and(|t| !t.trim().is_empty())),
-                Some("tool_use") => Some(Event::Tool { id: s(&b["id"]), name: s(&b["name"]), detail: request(&b["input"]) }),
+                Some("tool_use") => Some(Event::Tool { id: s(&b["id"]), name: s(&b["name"]), detail: request(&b["input"]), about: about(&b["input"]), touches: touch::planned(&b["input"]) }),
                 _ => None,
             }).collect();
             if v["uuid"].is_string() {
@@ -244,7 +252,12 @@ pub fn parse(v: &Value) -> Vec<Event> {
         }
         Some("user") => {
             let results: Vec<_> = v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result")
-                .map(|b| Event::ToolResult { id: s(&b["tool_use_id"]), text: result_text(&b["content"]), error: b["is_error"] == true }).collect();
+                .map(|b| {
+                    let (text, lines) = result_text(&b["content"]);
+                    // Luồng trực tiếp và file lịch sử viết tên khoá khác nhau.
+                    let more = if v["tool_use_result"].is_null() { &v["toolUseResult"] } else { &v["tool_use_result"] };
+                    Event::ToolResult { id: s(&b["tool_use_id"]), text, error: b["is_error"] == true, lines, touches: touch::done(more) }
+                }).collect();
             if results.is_empty() && v["uuid"].is_string() && v["isMeta"] != true && v["isSynthetic"] != true { vec![Event::User { uuid: s(&v["uuid"]) }] } else { results }
         }
         Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
@@ -292,12 +305,12 @@ mod tests {
         let p = |t: &str| parse(&serde_json::from_str(t).unwrap());
         assert_eq!(
             p(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"chào"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#),
-            [Event::Text("chào".into()), Event::Tool { id: "t1".into(), name: "Bash".into(), detail: "ls".into() }]
+            [Event::Text("chào".into()), Event::Tool { id: "t1".into(), name: "Bash".into(), detail: "ls".into(), about: String::new(), touches: vec![] }]
         );
         assert_eq!(p(r#"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[]}}"#), []);
         assert_eq!(p(r#"{"type":"loại_mới"}"#), []);
         assert_eq!(p(r#"{"type":"result","is_error":true,"result":"hết hạn mức"}"#), [Event::Done { error: Some("hết hạn mức".into()), cost: 0. }]);
-        assert_eq!(p(r#"{"type":"user","uuid":"u","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"}]}]}}"#), [Event::ToolResult { id: "t1".into(), text: "a".into(), error: false }]);
+        assert_eq!(p(r#"{"type":"user","uuid":"u","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"}]}]}}"#), [Event::ToolResult { id: "t1".into(), text: "a".into(), error: false, lines: 1, touches: vec![] }]);
         assert_eq!(p(r#"{"type":"user","uuid":"u","message":{"content":"chào"}}"#), [Event::User { uuid: "u".into() }]);
         let e = p(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","destination":"localSettings"},{"type":"addRules","destination":"userSettings"}]}}"#);
         assert!(matches!(&e[0], Event::Permission { always, .. } if always.as_array().unwrap().len() == 1));

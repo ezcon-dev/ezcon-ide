@@ -6,6 +6,7 @@ use crate::project::*;
 use crate::file_icon::file_icon;
 use crate::ui::*;
 use crate::view::faint;
+use esu_core::touch::{self, Touch};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, MoveDown, MoveUp, OutdentInline, Paste, Textarea};
 use gpui_kit::component::text::TextView;
@@ -52,6 +53,16 @@ fn small_x(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
     icon_button(id, I::X, label).size(px(16.))
 }
 
+/// Một bước trong hội thoại: chấm trạng thái ở lề, nội dung bên phải.
+fn step(colour: u32, running: bool) -> Div {
+    div().flex_none().w_full().flex().items_start().gap(px(9.)).child(div().flex_none().size(px(13.)).mt(px(4.)).rounded_full().flex().items_center().justify_center()
+        .when(running, |d| d.bg(c(colour).opacity(0.3))).child(div().size(px(7.)).rounded_full().bg(c(colour))))
+}
+
+fn clock(s: u64) -> String {
+    if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) }
+}
+
 impl Esu {
     fn chat_item(&self, i: usize, x: &Item, busy: bool, cx: &mut Cx) -> AnyElement {
         match x {
@@ -60,24 +71,47 @@ impl Esu {
                     .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(4.)).children(files.iter().enumerate().map(|(n, f)| file_chip(("sent", i * 100 + n), f))))))
                 .children(uuid.clone().filter(|_| !busy).map(|u| icon_button(("rewind", i), I::Undo2, t("Quay lại trước câu này")).size(px(20.)).on_click(cx.listener(move |this, _, _, cx| this.rewind(u.clone(), cx)))))
                 .into_any_element(),
-            Item::Text(x) => div().flex_none().child(TextView::markdown(("md", i), x.clone()).selectable(true)).into_any_element(),
-            Item::Thinking { text, open } => div().flex_none().flex().flex_col().gap(px(4.))
-                .child(self.fold(("think", i), I::Brain, t("Suy nghĩ").into(), text.lines().next().unwrap_or("").into(), *open, i, cx))
-                .when(*open, |d| d.child(div().pl(px(18.)).text_color(c(MUT)).text_size(px(12.)).child(text.clone())))
+            Item::Text(x) => step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown(("md", i), x.clone()).selectable(true))).into_any_element(),
+            Item::Thinking { text, open } => step(MUT, false).child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(self.fold(("think", i), t("Suy nghĩ").into(), text.lines().next().unwrap_or("").into(), *open, i, cx))
+                .when(*open, |d| d.child(div().text_color(c(MUT)).text_size(px(12.)).child(text.clone()))))
                 .into_any_element(),
-            Item::Tool { name, detail, result, open, .. } => {
+            Item::Tool { name, detail, about, touches, lines, result, open, .. } => {
                 let bad = result.as_ref().is_some_and(|r| r.1);
+                let running = result.is_none() && busy;
+                let colour = if bad { RED } else if running { ACC } else if result.is_some() { GRN } else { MUT };
+                // Công cụ làm việc trên file thì hiện file; còn lại hiện mô tả, rồi tới các file bị đổi.
+                let main = touches.first().filter(|_| about.is_empty());
                 let line = detail.lines().next().unwrap_or("");
-                let line = self.cur().map_or(line.into(), |p| p.rel(std::path::Path::new(line)).display().to_string());
-                div().flex_none().flex().flex_col().gap(px(4.))
-                    .child(self.fold(("tool", i), if bad { I::CircleX } else { I::Wrench }, name.clone(), line, *open, i, cx))
-                    .when(*open, |d| d.child(code(("tool-in", i), detail)).children(result.as_ref().filter(|r| !r.0.is_empty()).map(|r| code(("tool-out", i), &r.0).when(r.1, |d| d.text_color(c(RED))))))
+                let (added, removed) = touches.iter().fold((0, 0), |n, x| (n.0 + x.added, n.1 + x.removed));
+                let right = if added + removed > 0 {
+                    div().flex().gap(px(5.)).when(added > 0, |d| d.child(div().text_color(c(GRN)).child(format!("+{added}")))).when(removed > 0, |d| d.child(div().text_color(c(RED)).child(format!("−{removed}"))))
+                } else {
+                    div().when(*lines > 0 && !bad, |d| d.child(tr!("{lines} dòng"))).when(bad, |d| d.child(t("Lỗi")))
+                };
+                let rest = if main.is_some() { &touches[1..] } else { &touches[..] };
+                let more = rest.len().saturating_sub(if *open { 50 } else { 4 });
+                let head = div().id(("tool", i)).role(Role::Button).aria_label(name.clone()).w_full().flex().items_center().gap(px(7.)).cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.unfold(i, cx)))
+                    .child(div().flex_none().text_color(c(MUT)).child(name.clone()))
+                    .child(match main {
+                        Some(x) => div().flex_1().min_w_0().child(self.touch_link(i * 100, x, cx)),
+                        None if about.is_empty() => div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(line.to_string()),
+                        None => div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(about.clone()),
+                    })
+                    .child(right.flex_none().text_size(px(11.)).text_color(c(MUT)))
+                    .child(icon(if *open { I::ChevronDown } else { I::ChevronRight }, 12., MUT));
+                step(colour, running).child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(head)
+                    .children(rest.iter().take(rest.len() - more).enumerate().map(|(n, x)| self.touch_link(i * 100 + n + 1, x, cx)))
+                    .when(more > 0, |d| d.child(faint(tr!("và {more} chỗ khác"))))
+                    .when(*open, |d| d.child(code(("tool-in", i), detail)).children(result.as_ref().filter(|r| !r.0.is_empty()).map(|r| code(("tool-out", i), &r.0).when(r.1, |d| d.text_color(c(RED)))))))
                     .into_any_element()
             }
             Item::Note(x) => div().flex_none().flex().justify_center().child(faint(x.clone())).into_any_element(),
             Item::Error(x) => div().flex_none().p(px(10.)).rounded(px(8.)).bg(c(0x3a2422)).text_color(c(RED)).child(x.clone()).into_any_element(),
-            Item::Permission { tool, detail, always, answer, .. } => card(answer.is_none())
+            Item::Permission { tool, detail, input, always, answer, .. } => card(answer.is_none())
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Claude muốn dùng {tool}")))
+                .children(touch::planned(input).first().map(|x| self.touch_link(i * 100, x, cx)))
                 // Hiện đủ lệnh: người dùng phải thấy hết thứ mình cho phép.
                 .child(code(("perm", i), detail))
                 .map(|d| match answer {
@@ -130,14 +164,32 @@ impl Esu {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn fold(&self, id: (&'static str, usize), i: I, name: String, line: String, open: bool, at: usize, cx: &mut Cx) -> impl IntoElement {
-        div().id(id).role(Role::Button).aria_label(name.clone()).flex().items_center().gap(px(8.)).text_size(px(12.)).text_color(c(MUT)).cursor_pointer().hover(|s| s.text_color(c(INK)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Item::Tool { open, .. } | Item::Thinking { open, .. }) = this.cur_mut().and_then(|p| p.chat.items.get_mut(at)) { *open = !*open }
-                cx.notify();
-            }))
-            .child(icon(if open { I::ChevronDown } else { I::ChevronRight }, 11., MUT)).child(icon(i, 12., MUT)).child(div().flex_none().child(name)).child(div().min_w_0().truncate().font_family(MONO).child(line))
+    fn unfold(&mut self, at: usize, cx: &mut Cx) {
+        if let Some(Item::Tool { open, .. } | Item::Thinking { open, .. }) = self.cur_mut().and_then(|p| p.chat.items.get_mut(at)) { *open = !*open }
+        cx.notify();
+    }
+
+    fn fold(&self, id: (&'static str, usize), name: String, line: String, open: bool, at: usize, cx: &mut Cx) -> impl IntoElement {
+        div().id(id).role(Role::Button).aria_label(name.clone()).flex().items_center().gap(px(8.)).text_color(c(MUT)).cursor_pointer().hover(|s| s.text_color(c(INK)))
+            .on_click(cx.listener(move |this, _, _, cx| this.unfold(at, cx)))
+            .child(div().flex_none().child(name)).child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(line)).child(icon(if open { I::ChevronDown } else { I::ChevronRight }, 12., MUT))
+    }
+
+    /// Tên file bấm được, mở ra đúng chỗ Claude đã đọc hoặc sửa.
+    fn touch_link(&self, id: usize, x: &Touch, cx: &mut Cx) -> Div {
+        let path = self.cur().map_or(x.path.clone(), |p| p.rel(&x.path).to_path_buf());
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let at = match (x.from, x.to) {
+            (0, _) | (1, 0) => String::new(),
+            (a, b) if b > a => format!(":{a}-{b}"),
+            (a, _) => format!(":{a}"),
+        };
+        let (label, touch) = (SharedString::from(format!("{name}{at}")), x.clone());
+        div().w_full().min_w_0().flex().items_center().gap(px(6.)).child(file_icon(&path, 13.))
+            .child(div().id(("touch", id)).role(Role::Link).aria_label(label.clone()).flex_none().max_w(relative(0.7)).truncate().text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline())
+                .tooltip(|w, cx| component::tooltip::Tooltip::new(t("Mở file ở đúng chỗ này")).build(w, cx))
+                .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.show_touch(&touch, w, cx) })).child(label))
+            .child(faint(path.parent().map(|d| d.display().to_string()).unwrap_or_default()).flex_1())
     }
 
     /// Thanh trượt mức suy nghĩ: bấm vào một nấc, hoặc giữ chuột và kéo.
@@ -244,9 +296,11 @@ impl Esu {
             list = list.child(self.chat_item(i, x, ch.busy, cx));
         }
         if !ch.delta.is_empty() {
-            list = list.child(div().flex_none().child(TextView::markdown("md-live", ch.delta.clone())));
-        } else if ch.busy && !ch.items.iter().any(Item::waiting) {
-            list = list.child(faint(t("Claude đang làm việc…")).flex_none());
+            list = list.child(step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown("md-live", ch.delta.clone()))));
+        }
+        if ch.busy && !ch.items.iter().any(Item::waiting) {
+            let time = ch.since.map(|s| clock(s.elapsed().as_secs())).unwrap_or_default();
+            list = list.child(step(ACC, false).child(div().font_weight(FontWeight::SEMIBOLD).child(t("Claude đang làm việc…"))).child(faint(time).text_size(px(12.))));
         }
         let file = p.file().filter(|f| !esu_core::mcp::secret(p.rel(&f.path)));
         let chips = div().flex().flex_wrap().gap(px(4.))

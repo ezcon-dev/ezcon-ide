@@ -403,6 +403,7 @@ impl Esu {
             let on = i == p.tab;
             let (name, colour, dirty) = match x {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
+                Tab::Image(i) => (name_of(&i.path), INK, false),
                 Tab::Diff(d) => (format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }), INK, false),
                 Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into() }, INK, false),
             };
@@ -411,7 +412,7 @@ impl Esu {
                 .map(|d| if on { d.bg(c(BG)) } else { d.text_color(c(MUT)).hover(|s| s.bg(c(SIDE))) })
                 .on_click(cx.listener(move |this, _, w, cx| { if let Some(p) = this.cur_mut() { p.tab = i } this.focus_tab(w, cx); cx.notify() }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
-                .children(match x { Tab::File(f) => Some(&f.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) => None }.map(|p| file_icon(p, 14.)))
+                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) => None }.map(|p| file_icon(p, 14.)))
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
                     .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close(i, w, cx) })))
@@ -432,6 +433,8 @@ impl Esu {
                     .into_any_element()
             }
             Tab::Diff(_) => self.diff(cx),
+            Tab::Image(i) => div().size_full().p(px(16.)).flex().items_center().justify_center()
+                .child(img(i.image.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain).with_fallback(|| note(t("Không đọc được ảnh này.")).into_any_element())).into_any_element(),
             Tab::Page(Page::Security) => self.security_page(cx),
             Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
             Tab::Page(Page::Overview) => self.overview(cx),

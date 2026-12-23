@@ -657,5 +657,12 @@
  "remote đã xoá": "remote deleted",
  "Đang đọc commit…": "Reading commit…",
  "Đang đọc lịch sử…": "Reading history…",
- "Đã sao chép mã commit": "Commit hash copied"
+ "Đã sao chép mã commit": "Commit hash copied",
+ "Ảnh lớn hơn 64 MB": "Image is larger than 64 MB",
+ "File không còn: {}": "File no longer exists: {}",
+ "Không đọc được ảnh này.": "Could not read this image.",
+ "{lines} dòng": "{lines} lines",
+ "và {more} chỗ khác": "and {more} more places",
+ "Mở file ở đúng chỗ này": "Open the file at this place",
+ "Lỗi": "Error"
 }

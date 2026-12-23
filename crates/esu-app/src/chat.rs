@@ -4,6 +4,7 @@ use crate::i18n::{t, tr};
 use crate::project::*;
 use esu_core::agent::{self, Event};
 use esu_core::sessions::{self, Line};
+use esu_core::touch::Touch;
 use esu_core::{mcp, search, tasks};
 use gpui_kit::component::input::{InputState, RopeExt as _};
 use gpui_kit::*;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Chế độ quyền: mã của Claude Code, tên, giải thích. Cố ý không có chế độ bỏ qua mọi câu hỏi.
 pub const MODES: [(&str, &str, &str); 4] = [
@@ -110,7 +112,7 @@ impl Esu {
 
     /// Bật Claude Code cho dự án này nếu chưa chạy. Bật không tốn hạn mức.
     pub fn wake_agent(&mut self, cx: &mut Context<Self>) -> bool {
-        let (tx, binary) = (self.tx.clone(), self.claude.clone());
+        let (tx, binary, run) = (self.tx.clone(), self.claude.clone(), self.id());
         let Some(p) = self.projects.get_mut(self.active) else { return false };
         if p.chat.agent.is_some() {
             return true;
@@ -134,12 +136,12 @@ impl Esu {
             binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref(), model: set.model.as_deref(), effort: set.effort.as_deref(),
             mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), extra: &extra,
         };
-        match agent::Agent::start(o, bridge(tx, p.id, Msg::Agent)) {
+        match agent::Agent::start(o, bridge(tx, p.id, move |e| Msg::Agent(run, e))) {
             Ok(mut a) => {
                 for (id, r) in [("init", "initialize"), ("settings", "get_settings")] {
                     let _ = a.control(id, json!({"subtype": r}));
                 }
-                p.chat.agent = Some(a);
+                (p.chat.agent, p.chat.run) = (Some(a), run);
                 true
             }
             Err(e) => {
@@ -233,7 +235,20 @@ impl Esu {
         }
         let before = c.last_reply.clone();
         c.items.push(Item::User { text, files: files.into_iter().map(|f| f.name).collect(), uuid: None, before });
-        c.busy = true;
+        (c.busy, c.since) = (true, Some(Instant::now()));
+        // Đồng hồ của lượt này: vẽ lại mỗi giây tới khi xong.
+        let (id, since) = (self.cur().map(|p| p.id), self.cur().and_then(|p| p.chat.since));
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let on = this.update(cx, |this, cx| {
+                let on = this.projects.iter().any(|p| Some(p.id) == id && p.chat.busy && p.chat.since == since);
+                if on && this.cur().map(|p| p.id) == id && this.chat_open { cx.notify() }
+                on
+            });
+            if !on.unwrap_or(false) { return }
+        })
+        .detach();
+        let c = self.chat_mut().unwrap();
         c.rewind_to = None;
         c.scroll.scroll_to_bottom();
         cx.notify();
@@ -329,12 +344,20 @@ impl Esu {
     /// Bỏ phiên đang hiện, chuyển sang `session` hoặc phiên trống. Lịch sử vẫn ở Claude Code.
     pub fn new_chat(&mut self, session: Option<String>, cx: &mut Context<Self>) {
         let Some(c) = self.chat_mut() else { return };
-        let info = c.info.take();
-        let old = std::mem::replace(c, Chat { session, info, ..Default::default() });
+        // Tài khoản và lựa chọn vẫn thế, nên tên model và mức suy nghĩ không cần hỏi lại.
+        let (info, model, effort) = (c.info.take(), std::mem::take(&mut c.model), std::mem::take(&mut c.effort));
+        let old = std::mem::replace(c, Chat { session, info, model, effort, ..Default::default() });
         cx.background_executor().spawn(async move { drop(old.agent) }).detach();
         (self.chat_open, self.menu) = (true, None);
         self.load_history(cx);
+        self.persist(cx);
         cx.notify();
+    }
+
+    /// Như `new_chat`, rồi đặt con trỏ vào ô nhập để gõ được ngay.
+    pub fn open_chat(&mut self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_chat(session, cx);
+        self.chat_input.update(cx, |i, cx| i.focus(window, cx));
     }
 
     /// Hiện lại hội thoại cũ, một lần cho mỗi phiên.
@@ -360,8 +383,8 @@ impl Esu {
                     Line::Event(Event::Text(t)) => c.items.push(Item::Text(t)),
                     Line::Event(Event::Thinking(text)) => c.items.push(Item::Thinking { text, open: false }),
                     Line::Event(Event::Tool { name, .. }) if name == "AskUserQuestion" => {}
-                    Line::Event(Event::Tool { id, name, detail }) => c.items.push(Item::Tool { id, name, detail, result: None, open: false }),
-                    Line::Event(Event::ToolResult { id, text, error }) => result(&mut c.items, &id, text, error),
+                    Line::Event(Event::Tool { id, name, detail, about, touches }) => c.items.push(Item::Tool { id, name, detail, about, touches, lines: 0, result: None, open: false }),
+                    Line::Event(Event::ToolResult { id, text, error, lines, touches }) => result(&mut c.items, &id, (text, error), lines, touches),
                     Line::Event(Event::Reply { uuid }) => c.last_reply = Some(uuid),
                     Line::Event(_) => {}
                 }
@@ -660,7 +683,7 @@ impl Esu {
                 self.say(t("Đã sao chép phiên"), false, cx);
             }
             Act::SaveSession => self.save_transcript(cx),
-            Act::Clear => self.new_chat(None, cx),
+            Act::Clear => self.open_chat(None, window, cx),
             Act::Model => {
                 // Danh sách do Claude Code trả về; nếu vừa bật thì bảng tự đầy khi có.
                 if !self.wake_agent(cx) { return }
@@ -915,8 +938,8 @@ impl Esu {
             Event::Reply { uuid } => c.last_reply = Some(uuid),
             // Đã có thẻ riêng để trả lời.
             Event::Tool { name, .. } if ["AskUserQuestion", "ExitPlanMode"].contains(&name.as_str()) => {}
-            Event::Tool { id, name, detail } => c.items.push(Item::Tool { id, name, detail, result: None, open: false }),
-            Event::ToolResult { id, text, error } => result(&mut c.items, &id, text, error),
+            Event::Tool { id, name, detail, about, touches } => c.items.push(Item::Tool { id, name, detail, about, touches, lines: 0, result: None, open: false }),
+            Event::ToolResult { id, text, error, lines, touches } => result(&mut c.items, &id, (text, error), lines, touches),
             Event::Permission { id, tool, detail, input, always } => {
                 let item = match tool.as_str() {
                     "AskUserQuestion" => Item::Question { id, questions: questions(&input, window, cx), input, answer: None },
@@ -1018,9 +1041,13 @@ impl Esu {
     }
 }
 
-fn result(items: &mut [Item], id: &str, text: String, error: bool) {
-    if let Some(Item::Tool { result, .. }) = items.iter_mut().rev().find(|i| matches!(i, Item::Tool { id: x, .. } if x == id)) {
-        *result = Some((text, error));
+fn result(items: &mut [Item], id: &str, got: (String, bool), n: usize, places: Vec<Touch>) {
+    if let Some(Item::Tool { result, lines, touches, .. }) = items.iter_mut().rev().find(|i| matches!(i, Item::Tool { id: x, .. } if x == id)) {
+        (*result, *lines) = (Some(got), n);
+        // Kết quả nói đúng dòng hơn tham số.
+        if !places.is_empty() {
+            *touches = places;
+        }
     }
 }
 

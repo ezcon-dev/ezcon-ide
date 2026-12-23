@@ -18,3 +18,4 @@ pub mod sessions;
 pub mod store;
 pub mod tasks;
 pub mod term;
+pub mod touch;

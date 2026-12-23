@@ -12,6 +12,7 @@ use esu_core::governor::{self, Action as Reclaim, Load, Policy, State};
 use esu_core::search::{self, Query};
 use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState};
 use esu_core::term::{self, Terminal};
+use esu_core::touch::{self, Touch};
 use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, tasks};
 use esu_ext::install::Extensions;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, RopeExt as _, TextareaState};
@@ -30,6 +31,17 @@ static STARTED_FROM: OnceLock<(PathBuf, (u64, u64))> = OnceLock::new();
 fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     path.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+fn image_format(path: &Path) -> Option<ImageFormat> {
+    Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::Webp,
+        "bmp" => ImageFormat::Bmp,
+        _ => return None,
+    })
 }
 
 /// Gọi một lần khi khởi động.
@@ -183,7 +195,8 @@ pub struct Palette {
 
 pub enum Msg {
     Term(u64, Vec<term::Event>),
-    Agent(agent::Event),
+    /// Lần chạy và sự kiện của nó.
+    Agent(u64, agent::Event),
     Lsp(lsp::Event),
     Dap(dap::Event),
     /// Câu hỏi từ MCP server qua `ide.sock`.
@@ -450,7 +463,7 @@ impl Esu {
         this
     }
 
-    fn id(&mut self) -> u64 {
+    pub(crate) fn id(&mut self) -> u64 {
         self.next += 1;
         self.next
     }
@@ -641,7 +654,9 @@ impl Esu {
 
     /// Dừng tiến trình có thể mất vài trăm mili giây, nên không làm trên luồng vẽ.
     fn retire(&self, mut p: Project, cx: &mut Context<Self>) {
-        p.tabs.clear();
+        for t in p.tabs.drain(..) {
+            if let Tab::Image(i) = t { i.image.remove_asset(cx) }
+        }
         let gone = (p.chat.agent.take(), std::mem::take(&mut p.servers), p.debug.take().and_then(|d| d.session));
         cx.background_executor().spawn(async move { drop(gone) }).detach();
     }
@@ -665,6 +680,9 @@ impl Esu {
     pub fn open(&mut self, path: &Path, at: Option<(u32, u32)>, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.active;
         let Some(p) = self.projects.get_mut(ix) else { return };
+        if draft.is_none() && let Some(format) = image_format(path) {
+            return self.open_image(path, format, window, cx);
+        }
         let found = p.tabs.iter().position(|t| matches!(t, Tab::File(f) if f.path == path));
         if let Some(i) = found {
             p.tab = i;
@@ -689,7 +707,7 @@ impl Esu {
             let lines = editor.read(cx).text().lines_len();
             let p = &mut self.projects[ix];
             p.tabs.push(Tab::File(Box::new(FileTab {
-                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, doc: None, sync: None, marks,
+                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, doc: None, sync: None, marks, touched: None,
                 _events: events,
             })));
             p.tab = p.tabs.len() - 1;
@@ -704,6 +722,60 @@ impl Esu {
         }
         self.focus_tab(window, cx);
         cx.notify();
+    }
+
+    /// Mở ảnh trong tab. Ảnh hay được ghi đè (vd. ảnh chụp thử), nên lần nào cũng đọc lại từ đĩa.
+    fn open_image(&mut self, path: &Path, format: ImageFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let bytes = match path.metadata().and_then(|m| if m.len() > 64 << 20 { Err(std::io::Error::other(t("Ảnh lớn hơn 64 MB"))) } else { std::fs::read(path) }) {
+            Ok(b) => b,
+            Err(e) => return self.say(format!("{}: {e}", path.display()), true, cx),
+        };
+        let image = Arc::new(Image::from_bytes(format, bytes));
+        let Some(p) = self.cur_mut() else { return };
+        let i = p.tabs.iter().position(|t| matches!(t, Tab::Image(x) if x.path == path));
+        let new = Tab::Image(ImageTab { path: path.into(), image: image.clone() });
+        let old = match i {
+            Some(i) => {
+                p.tab = i;
+                Some(std::mem::replace(&mut p.tabs[i], new))
+            }
+            None => {
+                p.tabs.push(new);
+                p.tab = p.tabs.len() - 1;
+                None
+            }
+        };
+        if let Some(Tab::Image(o)) = old && o.image.id() != image.id() {
+            o.image.remove_asset(cx);
+        }
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    /// Mở file ở đúng chỗ Claude đã đọc hoặc sửa và tô sáng đoạn đó.
+    pub fn show_touch(&mut self, touch: &Touch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return };
+        let path = p.root.join(&touch.path);
+        if !path.exists() {
+            return self.say(tr!("File không còn: {}", path.display()), true, cx);
+        }
+        // Tab đang mở có thể còn bản trước khi Claude sửa.
+        self.check_disk(self.active, window, cx);
+        self.open(&path, None, None, window, cx);
+        let ix = self.active;
+        let Some(f) = self.projects[ix].find(&path) else { return };
+        let editor = f.editor.clone();
+        f.touched = touch::locate(&editor.read(cx).text().to_string(), touch);
+        let line = f.touched.map(|x| x.0).or(touch.from.checked_sub(1));
+        if let Some(line) = line {
+            editor.update(cx, |e, cx| {
+                e.set_cursor_position(lsp_types::Position::new(line, 0), window, cx);
+                // Con trỏ chỉ vừa lọt vào mép dưới, nên kéo đoạn cần xem lên gần đầu màn hình.
+                let height = e.line_height().unwrap_or(px(20.));
+                e.set_scroll_offset(point(px(0.), -height * line.saturating_sub(5) as f32), cx);
+            });
+        }
+        self.mark(ix, &path, cx);
     }
 
     pub fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -721,6 +793,9 @@ impl Esu {
         for (ix, p) in self.projects.iter_mut().enumerate() {
             let Some(f) = p.find(path) else { continue };
             f.dirty = true;
+            if f.touched.take().is_some() {
+                moved.push(ix);
+            }
             let e = f.editor.read(cx);
             let (at, lines) = (e.cursor_position().line as usize, e.text().lines_len());
             let old = std::mem::replace(&mut f.lines, lines);
@@ -842,6 +917,7 @@ impl Esu {
             v.push(LineDecoration::new(l as usize - 1).with_background(ui::c(ui::YEL).opacity(0.24)));
         }
         if let Some(f) = p.find(path) {
+            v.extend(f.touched.into_iter().flat_map(|(a, b)| a..=b).map(|l| LineDecoration::new(l as usize).with_background(ui::c(ui::BLUE).opacity(0.16))));
             f.marks.clone().set_provider(Rc::new(Marks(v)), cx);
         }
     }
@@ -947,7 +1023,10 @@ impl Esu {
     fn drop_tab(&mut self, ix: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects[ix];
         if tab < p.tabs.len() {
-            p.tabs.remove(tab);
+            if let Tab::Image(i) = p.tabs.remove(tab) {
+                i.image.remove_asset(cx);
+            }
+            let p = &mut self.projects[ix];
             if p.tab > tab || p.tab >= p.tabs.len() {
                 p.tab = p.tab.saturating_sub(1);
             }
@@ -1464,7 +1543,9 @@ impl Esu {
                     cx.notify();
                 }
             }
-            Msg::Agent(e) => self.on_agent(ix, e, window, cx),
+            // Sự kiện muộn của phiên đã đóng không được đụng tới phiên đang mở.
+            Msg::Agent(run, _) if run != p.chat.run => {}
+            Msg::Agent(_, e) => self.on_agent(ix, e, window, cx),
             Msg::Ask(..) => {}
             Msg::Lsp(lsp::Event::Diagnostics { path, items }) => {
                 let list = items.as_array().into_iter().flatten().map(|d| Diagnostic {
@@ -1547,6 +1628,7 @@ impl Esu {
 
     /// Nạp lại file đã đổi trên đĩa; có sửa dở thì chỉ báo, không đè.
     pub(crate) fn check_disk(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut moved = vec![];
         for t in &mut self.projects[ix].tabs {
             let Tab::File(f) = t else { continue };
             let m = files::modified(&f.path);
@@ -1570,7 +1652,14 @@ impl Esu {
                     d.touch();
                     d.sync(f.editor.read(cx).text());
                 }
+                // Số dòng cũ có thể không còn đúng với bản mới.
+                if f.touched.take().is_some() {
+                    moved.push(f.path.clone());
+                }
             }
+        }
+        for path in moved {
+            self.mark(ix, &path, cx);
         }
     }
 
@@ -1724,7 +1813,7 @@ impl Esu {
                 Some(Pick::Branch(b, k)) => self.git(cx, move |r| git::switch(r, &b, k)),
                 Some(Pick::Command(c)) => self.run(c, window, cx),
                 Some(Pick::Debug(l, t)) => self.start_debug(l, t, cx),
-                Some(Pick::Session(s)) => self.new_chat(Some(s), cx),
+                Some(Pick::Session(s)) => self.open_chat(Some(s), window, cx),
                 Some(Pick::Rewind(u)) => self.rewind(u, cx),
                 Some(Pick::ClaudeMode(m)) => self.set_mode(m, cx),
                 Some(Pick::Insert(x)) => self.insert_chat(&x, window, cx),
@@ -1968,7 +2057,7 @@ impl Esu {
             Cmd::AskClaudeCves => self.ask_cves(None, cx),
             Cmd::ScanCode => self.scan_code(codescan::Kind::Owasp, window, cx),
             Cmd::ScanSecrets => self.scan_code(codescan::Kind::Secrets, window, cx),
-            Cmd::NewChat => self.new_chat(None, cx),
+            Cmd::NewChat => self.open_chat(None, window, cx),
             Cmd::History => self.act(crate::chat::Act::History, window, cx),
             Cmd::ClaudeMode => self.act(crate::chat::Act::Mode, window, cx),
             Cmd::OpenInDesktop => self.open_in_desktop(window, cx),

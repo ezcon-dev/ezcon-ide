@@ -6,6 +6,7 @@ use esu_core::governor::State;
 use esu_core::store::ProjectState;
 use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
 use gpui_kit::component::input::{EditorState, InputState, LineDecorationCollection};
+use esu_core::touch::Touch;
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -28,6 +29,8 @@ pub struct FileTab {
     pub doc: Option<Rc<Doc>>,
     pub sync: Option<Task<()>>,
     pub marks: LineDecorationCollection,
+    /// Đoạn Claude vừa đọc hoặc sửa mà người dùng đang xem, đếm từ 0.
+    pub touched: Option<(u32, u32)>,
     pub _events: Subscription,
 }
 
@@ -63,8 +66,15 @@ pub enum Page {
     Report(SharedString, SharedString),
 }
 
+/// Ảnh chỉ để xem.
+pub struct ImageTab {
+    pub path: PathBuf,
+    pub image: Arc<Image>,
+}
+
 pub enum Tab {
     File(Box<FileTab>),
+    Image(ImageTab),
     Diff(DiffTab),
     Page(Page),
 }
@@ -83,7 +93,7 @@ pub enum Item {
     User { text: String, files: Vec<String>, uuid: Option<String>, before: Option<String> },
     Text(String),
     Thinking { text: String, open: bool },
-    Tool { id: String, name: String, detail: String, result: Option<(String, bool)>, open: bool },
+    Tool { id: String, name: String, detail: String, about: String, touches: Vec<Touch>, lines: usize, result: Option<(String, bool)>, open: bool },
     Note(String),
     Error(String),
     Permission { id: String, tool: String, detail: String, input: Value, always: Value, answer: Option<bool> },
@@ -109,7 +119,11 @@ pub struct Attached {
 pub struct Chat {
     pub items: Vec<Item>,
     pub agent: Option<agent::Agent>,
+    /// Lần chạy Claude của phiên này. Tiến trình cũ còn gửi nốt vài sự kiện sau khi bị thay.
+    pub run: u64,
     pub busy: bool,
+    /// Lúc bắt đầu lượt này.
+    pub since: Option<Instant>,
     pub session: Option<String>,
     pub model: String,
     pub delta: String,
