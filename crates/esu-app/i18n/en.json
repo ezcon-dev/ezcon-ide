@@ -951,5 +951,20 @@
  "Bản chép đang làm việc ở tab bên cạnh": "The copy is working in the next tab",
  "Chép hội thoại sang tab mới": "Copy the conversation to a new tab",
  "Giao việc cho một bản chép của hội thoại, bạn ở lại đây": "Give a task to a copy of the conversation and stay here",
- "Chép hội thoại rồi chuyển sang bản chép để thử hướng khác": "Copy the conversation and switch to the copy to try another direction"
+ "Chép hội thoại rồi chuyển sang bản chép để thử hướng khác": "Copy the conversation and switch to the copy to try another direction",
+ "Giữ ⌘ khi bấm để mở bằng trình duyệt ngoài. Đăng nhập trong app tách riêng với trình duyệt của bạn.": "Hold ⌘ while clicking to open the link in your browser instead. Sign-ins inside the app are separate from your browser.",
+ "Máy này chưa hiện được trang web trong app.": "This computer can't show web pages inside the app yet.",
+ "Mở bằng trình duyệt": "Open in browser",
+ "Mở link web trong app": "Open web links inside the app",
+ "Trang này muốn tải một file về. Hãy tải bằng trình duyệt của bạn.": "This page wants to download a file. Use your browser to download it.",
+ "Trang trước": "Previous page",
+ "Trên Linux, link mở ở trình duyệt ngoài": "On Linux, links open in your browser",
+ "Tải lại": "Reload",
+ "{} chưa trả lời. Kiểm tra địa chỉ hoặc bấm tải lại.": "{} has not answered. Check the address or reload.",
+ "Địa chỉ chưa đúng. Ví dụ: localhost:3000 hoặc example.com": "That is not a web address. Examples: localhost:3000 or example.com",
+ "Địa chỉ web, vd. localhost:3000": "Web address, e.g. localhost:3000",
+ "Trang web": "Web page",
+ "Trang sau": "Next page",
+ "Xem: Trang web": "View: Web page",
+ "Đang mở trang…": "Loading page…"
 }

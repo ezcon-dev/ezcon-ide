@@ -4,7 +4,7 @@
 
 Trình soạn mã cho người mở nhiều dự án cùng lúc. Một cửa sổ chứa tất cả, dự án không dùng tới thì ngủ và trả lại RAM, mỗi dự án dùng được một tài khoản Claude riêng.
 
-Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron, không webview.
+Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron: trình soạn mã và mọi thứ quanh nó đều vẽ native. Trang web bạn mở thì dùng khung web có sẵn của hệ điều hành.
 
 ![Esu IDE đang mở một dự án](docs/images/screenshot.png)
 
@@ -15,6 +15,7 @@ Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron, không we
 - **Nhiều dự án, một cửa sổ.** Bấm một cái là chuyển. Dự án rảnh sẽ nguội rồi ngủ: language server và tiến trình của nó dừng lại, còn tab, vị trí con trỏ và chữ chưa lưu được giữ trên đĩa. Bạn đặt ngân sách RAM.
 - **Hiểu mã mà không cần cài gì.** Tô màu, nhắc lệnh, báo lỗi khi đang gõ, tìm mọi nơi dùng và đổi tên trên cả dự án đều chạy không cần language server. Máy có sẵn rust-analyzer, gopls… thì Esu IDE dùng thêm.
 - **Đọc được tài liệu, không chỉ sửa.** Markdown, LaTeX, PDF, Word, PowerPoint, bảng tính, CSV, sổ Jupyter, EPUB… mở ra thành trang đọc. Bấm một cái để về mã nguồn, hoặc xem cả hai cạnh nhau.
+- **Xem trang web trong tab.** Bấm link trong tài liệu hoặc trong câu trả lời của Claude là trang mở ngay trong cửa sổ, tiện khi chạy thử ở `localhost`. Trên macOS bật sẵn; trên Windows còn mới, bật trong Cài đặt; trên Linux link mở ở trình duyệt của bạn.
 - **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
 - **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho.
 - **Terminal, task và debug** qua Debug Adapter Protocol.
@@ -65,6 +66,7 @@ Không thu thập số liệu, không cần tài khoản Esu IDE. App kết nố
 | OSV, CVE List, CISA KEV, FIRST EPSS | Vài giờ một lần, để tải dữ liệu lỗ hổng. Không gửi tên thư viện của bạn | Cài đặt |
 | semgrep.dev | Lần đầu quét OWASP, để tải bộ luật | Không chạy quét |
 | Marketplace extension | Chỉ những nơi bạn tự thêm | Bỏ marketplace |
+| Trang web | Chỉ những trang bạn mở. Tab còn mở sẽ tải lại khi bạn quay lại tab đó. Trang không mở được file trên máy, không dùng được camera, không tải file về | Cài đặt, để mở link bằng trình duyệt |
 
 Claude Code, language server, Git và extension tự mở kết nối của chúng.
 

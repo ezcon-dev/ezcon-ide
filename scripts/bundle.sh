@@ -49,6 +49,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>Esu IDE dùng Finder để chuyển file vào Thùng rác, và chuyển tiếp yêu cầu của chương trình chạy trong terminal.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P
 # Ký từ trong ra ngoài. Bản phát hành cần hardened runtime và dấu thời gian thì Apple mới công chứng.

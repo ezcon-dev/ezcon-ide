@@ -66,6 +66,12 @@ pub fn faint(t: impl Into<SharedString>) -> Div {
     div().min_w_0().truncate().text_size(px(11.)).text_color(c(MUT)).child(t.into())
 }
 
+/// Bấm link trong phần chữ Markdown.
+pub fn link(cx: &mut Cx) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    let esu = cx.weak_entity();
+    move |url, e, window, cx| { let out = e.modifiers().secondary(cx); let _ = esu.update(cx, |this, cx| this.browse(url, out, window, cx)); }
+}
+
 /// Đường dẫn trên đầu khung; nút của khung nằm ở bên phải.
 fn crumbs(p: &Project, path: &Path) -> Div {
     let text = p.rel(path).components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("  ›  ");
@@ -97,6 +103,7 @@ fn split(id: &'static str, s: Split) -> impl IntoElement {
 
 impl Render for Esu {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.place_webs(window, cx);
         // Cửa sổ nhỏ lại thì các khung phụ nhường chỗ, editor luôn còn chỗ để gõ.
         let (w, h) = (f32::from(window.viewport_size().width) - RAIL, f32::from(window.viewport_size().height));
         let side_w = if self.side_open { self.layout.side.clamp(180., 560.) } else { 0. };
@@ -126,6 +133,9 @@ impl Render for Esu {
             .on_action(|_: &crate::menus::Zoom, w, _| w.zoom_window())
             .on_action(|_: &crate::menus::FullScreen, w, _| w.toggle_fullscreen())
             .on_action(cx.listener(|this, a: &Switch, window, cx| this.activate(a.0, window, cx)))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| if this.cover == 1 { this.cover = 2 }))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| if this.cover == 2 { this.cover = 0; cx.notify() }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| if this.cover > 0 && matches!(e.keystroke.key.as_str(), "escape" | "enter") { this.cover = 0; cx.notify() }))
             .child(self.title(cx))
             .child(
                 div().flex_1().min_h_0().flex()
@@ -138,8 +148,8 @@ impl Render for Esu {
                         }
                         cx.notify();
                     }))
-                    .child(self.rail(cx)).child(self.activity(cx))
-                    .when(self.side_open, |d| d.child(div().w(px(side_w)).h_full().flex_none().child(self.sidebar(cx))).child(split("split-side", Split::Side)))
+                    .child(div().h_full().flex_none().on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.cover = 1; cx.notify() })).child(self.rail(cx))).child(self.activity(cx))
+                    .when(self.side_open, |d| d.child(div().w(px(side_w)).h_full().flex_none().on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.cover = 1; cx.notify() })).child(self.sidebar(cx))).child(split("split-side", Split::Side)))
                     .child(div().flex_1().min_w_0().h_full().child(main))
                     .when(self.chat_open, |d| d.child(split("split-chat", Split::Chat)).child(div().w(px(chat_w)).h_full().flex_none().child(self.chat(cx)))),
             )
@@ -151,12 +161,23 @@ impl Render for Esu {
 }
 
 impl Esu {
+    /// Khung trang web nằm đè lên mọi thứ của GPUI: chỉ hiện ở tab đang xem và khi không có gì phủ lên.
+    fn place_webs(&self, window: &Window, cx: &mut Cx) {
+        let free = self.palette.is_none() && !self.about && self.cover == 0 && !window.has_active_prompt();
+        for (i, p) in self.projects.iter().enumerate() {
+            let at = p.main_ix();
+            for (k, t) in p.tabs.iter().enumerate() {
+                if let Tab::Web(w) = t { w.clone().update(cx, |w, cx| w.show(free && i == self.active && k == at, cx)) }
+            }
+        }
+    }
+
     fn title(&self, cx: &mut Cx) -> impl IntoElement {
         let p = self.cur();
         TitleBar::new().h(px(40.)).child(
             div().flex().flex_1().items_center().justify_between().pr(px(10.))
                 .child(match &self.menu_bar {
-                    Some(b) => div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(b.clone()),
+                    Some(b) => div().flex_none().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.cover = 1; cx.notify(); cx.stop_propagation() })).child(b.clone()),
                     None => div().w(px(180.)).text_color(c(MUT)).truncate().child(p.map(|p| p.name.clone()).unwrap_or_else(|| "Esu IDE".into())),
                 })
                 .child(
@@ -473,6 +494,7 @@ impl Esu {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
                 Tab::Image(i) => (name_of(&i.path), INK, false),
                 Tab::Doc(d) => (name_of(&d.path), INK, false),
+                Tab::Web(w) => (w.read(cx).name(), INK, false),
                 Tab::Diff(d) => (if let Some(a) = &d.against { format!("{} ↔ {}", name_of(a), name_of(&d.path)) } else { format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }) }, INK, false),
                 Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
@@ -481,7 +503,8 @@ impl Esu {
                 .map(|d| if on { d.bg(c(BG)) } else { d.text_color(c(MUT)).hover(|s| s.bg(c(SIDE))) })
                 .on_click(cx.listener(move |this, _, w, cx| { if let Some(p) = this.cur_mut() { p.tab = i } this.focus_tab(w, cx); cx.notify() }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
-                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) => None }.map(|p| file_icon(p, 14.)))
+                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) | Tab::Web(_) => None }.map(|p| file_icon(p, 14.)))
+                .when(matches!(x, Tab::Web(_)), |d| d.child(icon(I::Globe, 14., MUT)))
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
                     .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close(i, w, cx) })))
@@ -512,7 +535,9 @@ impl Esu {
             Tab::Page(Page::Processes) => self.processes(cx),
             Tab::Page(Page::Settings) => self.settings(cx),
             Tab::Page(Page::Extensions) => self.extensions_page(cx),
-            Tab::Page(Page::Report(n, m)) => self.report_page(n.clone(), m.clone()),
+            Tab::Page(Page::Report(n, m)) => self.report_page(n.clone(), m.clone(), cx),
+            // Chừa chỗ cho thẻ cập nhật ở góc dưới, vì trang web đè lên nó.
+            Tab::Web(w) => div().size_full().when(self.update_card(cx).is_some(), |d| d.pb(px(180.))).child(w.clone()).into_any_element(),
         };
         let main = div().id("split-left").flex_1().min_w_0().h_full().flex().flex_col().child(tabs).child(div().flex_1().min_h_0().child(body))
             .when(side.is_some(), |d| d.capture_any_mouse_down(cx.listener(|this, _, _, cx| if let Some(p) = this.cur_mut() && p.split_ix() == Some(p.tab) { p.tab = p.main_ix(); cx.notify() })));
@@ -671,7 +696,7 @@ impl Esu {
                         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                             .child(div().flex().gap(px(8.)).items_center().child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("{} {}", f.package, f.version)))
                                 .child(div().id(("cve-id", i)).role(Role::Link).aria_label(id.clone()).flex_none().text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline()).child(id.clone())
-                                    .on_click(move |_, _, cx| cx.open_url(&format!("https://osv.dev/vulnerability/{id}"))))
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| { let out = e.modifiers().secondary(cx); this.browse(&format!("https://osv.dev/vulnerability/{id}"), out, w, cx) })))
                                 .when(f.exploited.is_some(), |d| d.child(div().flex_none().px(px(6.)).rounded(px(4.)).bg(c(0x4a2320)).text_color(c(RED)).text_size(px(11.)).child(t("Đang bị khai thác"))))
                                 .children(f.epss.filter(|e| *e >= 0.01).map(|e| faint(format!("EPSS {:.0}%", e * 100.)).flex_none()))
                                 .when(f.dev, |d| d.child(faint(t("chỉ khi phát triển")).flex_none())))
@@ -731,7 +756,7 @@ impl Esu {
             .children(detail.map(|(_, f)| div().id("owasp-detail").flex_none().max_h(px(190.)).overflow_y_scroll().p(px(16.)).border_t_1().border_color(c(LINE)).bg(c(SIDE)).flex().flex_col().gap(px(6.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(f.rule)).child(div().text_size(px(13.)).child(f.message))
                 .when(secrets, |d| d.child(div().text_size(px(13.)).child(if f.level == Level::Low { t("File này nằm trong .gitignore. Chỉ cần thu hồi khoá nếu file từng được chia sẻ hoặc đưa lên git trước đây.") } else { t("Nếu là khoá thật, hãy thu hồi và tạo khoá mới. Chỉ xoá khỏi file là chưa đủ khi khoá đã lên git, vì lịch sử vẫn còn giữ.") })))
-                .children(f.link.map(|l| div().id("owasp-more").role(Role::Link).aria_label(t("Xem giải thích trên semgrep.dev")).text_size(px(12.)).text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline()).child(t("Xem giải thích trên semgrep.dev")).on_click(move |_, _, cx| cx.open_url(&l))))))
+                .children(f.link.map(|l| div().id("owasp-more").role(Role::Link).aria_label(t("Xem giải thích trên semgrep.dev")).text_size(px(12.)).text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline()).child(t("Xem giải thích trên semgrep.dev")).on_click(cx.listener(move |this, e: &ClickEvent, w, cx| { let out = e.modifiers().secondary(cx); this.browse(&l, out, w, cx) }))))))
             .into_any_element()
     }
 

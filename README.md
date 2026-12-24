@@ -4,7 +4,7 @@
 
 A native code editor for people who keep many projects open at once. One window holds all of them, projects you are not using go to sleep and give their memory back, and each project can use its own Claude account.
 
-Written in Rust on [GPUI](https://www.gpui.rs). No Electron, no webview.
+Written in Rust on [GPUI](https://www.gpui.rs). No Electron: the editor and everything around it are drawn natively. Web pages you open use the web view of your system.
 
 ![Esu IDE with a project open](docs/images/screenshot.png)
 
@@ -15,6 +15,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron, no webview.
 - **Many projects, one window.** Switch with one click. Idle projects cool down, then sleep: their language servers and processes stop, and tabs, cursor positions and unsaved text are kept on disk. You set the RAM budget.
 - **Code intelligence without setup.** Syntax colours, completion, errors while you type, find references and rename across a project work without a language server. If a language server such as rust-analyzer or gopls is installed, Esu IDE uses it too.
 - **Documents you can read, not just edit.** Markdown, LaTeX, PDF, Word, PowerPoint, spreadsheets, CSV, Jupyter notebooks, EPUB and more open as a document. Switch to the source, or see both side by side, with one click.
+- **Web pages in a tab.** Click a link in a document or in Claude's answer and the page opens inside the window, handy for a site running on `localhost`. On macOS this is on; on Windows it is new and can be turned on in Settings; on Linux links open in your browser.
 - **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
 - **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
@@ -65,6 +66,7 @@ There is no telemetry and no Esu IDE account. The app contacts these services:
 | OSV, CVE List, CISA KEV, FIRST EPSS | Every few hours, to download vulnerability data. Your dependency names are not sent | Settings |
 | semgrep.dev | When you run the first OWASP scan, to download the rules | Do not run the scan |
 | Extension marketplaces | Only those you add yourself | Remove the marketplace |
+| Websites | Only those you open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
 
 Claude Code, language servers, Git and extensions make their own connections.
 

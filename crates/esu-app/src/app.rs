@@ -5,6 +5,7 @@ use crate::i18n::{t, tr};
 use crate::language::{Assist, Doc};
 use crate::project::*;
 use crate::reader::Reader;
+use crate::web::Web;
 use crate::term_view::TermView;
 use crate::ui;
 use esu_core::account::{self, Profile};
@@ -94,7 +95,7 @@ pub enum Cmd {
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
     CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
-    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside,
+    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside, Browse,
 }
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -106,7 +107,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 71] = [
+pub const COMMANDS: [(Cmd, &str, &str); 72] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -135,6 +136,7 @@ pub const COMMANDS: [(Cmd, &str, &str); 71] = [
     (Cmd::Overview, "Xem: Tổng quan mọi dự án", ""),
     (Cmd::Read, "Xem: Đọc tài liệu / mã nguồn", "cmd-shift-v"),
     (Cmd::ReadBeside, "Xem: Bản đọc bên cạnh mã nguồn", ""),
+    (Cmd::Browse, "Xem: Trang web", ""),
     (Cmd::Settings, "Cài đặt", "cmd-,"),
     (Cmd::ToggleSide, "Xem: Ẩn/hiện thanh bên", "cmd-b"),
     (Cmd::TogglePanel, "Xem: Ẩn/hiện bảng dưới", "cmd-j"),
@@ -334,6 +336,10 @@ pub struct Esu {
     pub theme: String,
     /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
     pub source_first: bool,
+    /// Mở link web ngay trong app; `None` là theo mặc định của hệ điều hành.
+    pub links_here: Option<bool>,
+    /// Đang có menu chuột phải phủ lên vùng giữa: 1 là vừa mở, 2 là đã bấm lần nữa. Trang web phải ẩn trong lúc đó.
+    pub cover: u8,
     pub cve: CveSettings,
     /// Chưa cập nhật lại trước lúc này.
     pub cve_retry: i64,
@@ -518,6 +524,8 @@ impl Esu {
             language: saved.language,
             theme: saved.theme,
             source_first: saved.source_first,
+            links_here: saved.links_here,
+            cover: 0,
             cve: saved.cve,
             cve_retry: 0,
             new_cves: 0,
@@ -671,6 +679,7 @@ impl Esu {
             p.list();
             let saved = p.saved.clone();
             for t in &saved.tabs {
+                if let Some(url) = &t.url { self.open_web(url.clone(), window, cx); continue }
                 let draft = t.draft.as_ref().and_then(|d| self.store.load_draft(d));
                 self.open(&t.path, None, draft, window, cx);
                 self.set_view(&t.path, t.view, cx);
@@ -707,14 +716,15 @@ impl Esu {
         let mut tabs = vec![];
         let mut active = 0;
         for (i, t) in p.tabs.iter().enumerate() {
-            if i <= p.tab && matches!(t, Tab::File(_) | Tab::Doc(_)) {
+            if i <= p.tab && matches!(t, Tab::File(_) | Tab::Doc(_) | Tab::Web(_)) {
                 active = tabs.len();
             }
+            if let Tab::Web(w) = t { tabs.push(TabState { url: Some(w.read(cx).url.clone()), ..TabState::default() }) }
             if let Tab::Doc(d) = t { tabs.push(TabState { path: d.path.clone(), ..TabState::default() }) }
             let Tab::File(f) = t else { continue };
             let e = f.editor.read(cx);
             let draft = f.dirty.then(|| self.store.save_draft(&f.path, &e.value()).ok()).flatten();
-            tabs.push(TabState { path: f.path.clone(), cursor: e.cursor(), scroll: e.scroll_offset().y.into(), draft, view: f.view });
+            tabs.push(TabState { path: f.path.clone(), cursor: e.cursor(), scroll: e.scroll_offset().y.into(), draft, view: f.view, url: None });
         }
         ProjectState {
             root: p.root.clone(), profile: p.profile.clone(), state: State::Asleep, tabs, active_tab: active,
@@ -726,7 +736,7 @@ impl Esu {
     /// `false` khi còn thứ chưa ghi được ra đĩa.
     pub fn persist(&mut self, cx: &mut Context<Self>) -> bool {
         let projects: Vec<_> = (0..self.projects.len()).map(|i| self.snapshot(i, cx)).collect();
-        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), source_first: self.source_first, cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
+        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), source_first: self.source_first, links_here: self.links_here, cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
         let kept = !(0..self.projects.len()).any(|i| self.loses(i, &s.projects[i]));
         if let Err(e) = self.store.save(&s) {
             self.say(tr!("Không lưu được trạng thái: {e}"), true, cx);
@@ -876,6 +886,26 @@ impl Esu {
         cx.notify();
     }
 
+    pub fn links_inside(&self) -> bool {
+        // Trên Windows chưa được thử nhiều nên phải tự bật.
+        crate::web::HERE && self.links_here.unwrap_or(cfg!(target_os = "macos"))
+    }
+
+    /// Mở link: trong app, hoặc ở trình duyệt ngoài khi `out` (giữ ⌘) hay khi người dùng đã chọn vậy.
+    pub fn browse(&mut self, url: &str, out: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let web = ["http://", "https://"].iter().any(|p| url.to_lowercase().starts_with(p));
+        if out || !web || !self.links_inside() || self.cur().is_none() { return cx.open_url(url) }
+        if let Some(p) = self.cur_mut() && let Some(i) = p.tabs.iter().position(|t| matches!(t, Tab::Web(w) if w.read(cx).url == url)) { p.tab = i } else { self.open_web(url.into(), window, cx) }
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (esu, data) = (cx.weak_entity(), self.store.dir().join("web"));
+        let tab = Tab::Web(cx.new(|cx| Web::new(esu, url, data, window, cx)));
+        if let Some(p) = self.cur_mut() { p.tabs.push(tab); p.tab = p.tabs.len() - 1 }
+    }
+
     /// Đổi cách xem một file có bản đọc.
     pub(crate) fn set_view(&mut self, path: &Path, view: View, cx: &mut Context<Self>) {
         let (Some(kind), esu) = (Kind::of(path).filter(|k| k.source()), cx.weak_entity()) else { return };
@@ -972,6 +1002,7 @@ impl Esu {
         if let Some(r) = self.cur().and_then(|p| p.tabs.get(p.tab)).and_then(Tab::reading) {
             return window.focus(&r.read(cx).focus.clone(), cx);
         }
+        if let Some(Tab::Web(w)) = self.cur().and_then(|p| p.tabs.get(p.tab)) { return w.clone().update(cx, |w, cx| w.grab(window, cx)) }
         match self.cur().and_then(Project::file).map(|f| f.editor.clone()) {
             Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
             None => window.focus(&self.focus, cx),
@@ -2317,6 +2348,13 @@ impl Esu {
                 }
             }
             Cmd::Processes => self.page(Page::Processes, window, cx),
+            Cmd::Browse => {
+                if !crate::web::HERE { return self.say(t("Trên Linux, link mở ở trình duyệt ngoài"), false, cx) }
+                if self.cur().is_none() { return }
+                self.open_web(String::new(), window, cx);
+                self.focus_tab(window, cx);
+                cx.notify();
+            }
             Cmd::Read | Cmd::ReadBeside => {
                 let Some((path, now)) = self.cur().and_then(Project::file).map(|f| (f.path.clone(), f.view)) else { return };
                 if !Kind::of(&path).is_some_and(Kind::source) { return self.say(t("File này không có bản đọc"), false, cx) }
