@@ -1,0 +1,129 @@
+# Bản tải về cho macOS, Windows và Linux.
+#   Bấm "Run workflow": build thử, file nằm trong mục Artifacts của lần chạy.
+#   Đẩy tag v0.2.0:     build rồi tạo bản phát hành nháp kèm mọi file; xem lại rồi tự bấm Publish.
+# Khoá ký macOS nằm ở environment "release", nạp bằng scripts/github-secrets.sh. Chưa nạp thì bản macOS
+# chỉ được ký tạm để thử; build từ tag mà thiếu khoá thì dừng, không phát hành bản chưa ký.
+name: release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Số bản dựng lấy theo số commit.
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked --release -p esu-core -p esu-ext
+      # Sau bước này không tải thêm mã nào để biên dịch cùng với khoá trên đĩa.
+      - run: cargo fetch --locked && cargo fetch --locked --manifest-path engines/esu-sec/Cargo.toml
+      - name: Nạp khoá ký
+        id: keys
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -eu
+          if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$ASC_KEY" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::Chưa nạp khoá ký, chạy scripts/github-secrets.sh"; exit 1; fi
+            echo "::warning::Chưa nạp khoá ký: bản macOS này chỉ để thử, máy khác sẽ bị Gatekeeper chặn"
+            echo "sign=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          umask 077
+          d="$RUNNER_TEMP/keys"; mkdir -p "$d"
+          printf '%s' "$P12" | base64 -D > "$d/cert.p12"
+          printf '%s\n' "$ASC_KEY" > "$d/AuthKey_$ASC_KEY_ID.p8"
+          printf 'ASC_KEY_ID=%s\nASC_ISSUER_ID=%s\n' "$ASC_KEY_ID" "$ASC_ISSUER_ID" > "$d/asc-api.env"
+          openssl rand -hex 24 | tr -d '\n' > "$d/build-keychain.pass"
+          k="$d/build.keychain-db"; p=$(cat "$d/build-keychain.pass")
+          security create-keychain -p "$p" "$k"
+          security set-keychain-settings -t 7200 "$k"
+          security unlock-keychain -p "$p" "$k"
+          security import "$d/cert.p12" -k "$k" -P "$P12_PASSWORD" -T /usr/bin/codesign > /dev/null
+          rm "$d/cert.p12"
+          # Chứng chỉ trung gian của Apple, để máy build nối được tới gốc.
+          curl -fsSL --proto '=https' -o "$d/ca.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$d/ca.cer" -k "$k" > /dev/null || true
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$p" "$k" > /dev/null
+          security list-keychains -d user -s "$k" $(security list-keychains -d user | tr -d '"')
+          echo "sign=yes" >> "$GITHUB_OUTPUT"
+      - name: Build, ký và công chứng
+        if: steps.keys.outputs.sign == 'yes'
+        env:
+          APPLE_KEYS: ${{ runner.temp }}/keys
+          KEYCHAIN: ${{ runner.temp }}/keys/build.keychain-db
+        run: sh scripts/release-macos.sh
+      - name: Build bản thử, ký tạm
+        if: steps.keys.outputs.sign == 'no'
+        run: SIGN=- sh scripts/release-macos.sh && mkdir -p dist && mv target/*-thu.dmg dist/
+      - name: Xoá khoá
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/keys/build.keychain-db" 2>/dev/null || true; rm -rf "$RUNNER_TEMP/keys"
+      - run: '"target/Esu IDE.app/Contents/MacOS/esu" --version'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.keys.outputs.sign == 'yes' && 'macos-universal' || 'macos-universal-chua-ky' }}", path: dist/*.dmg, if-no-files-found: error, compression-level: 0 }
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Tìm fxc.exe của Windows SDK
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
+          $fxc.DirectoryName >> $env:GITHUB_PATH
+      - run: cargo test --locked --release -p esu-core -p esu-ext
+        shell: bash
+      - run: sh scripts/release-windows.sh
+        shell: bash
+      - name: Chạy thử
+        shell: bash
+        run: target/windows/*/esu.exe --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows-x64, path: dist/*windows*, if-no-files-found: error, compression-level: 0 }
+  linux:
+    strategy:
+      matrix: { os: [ubuntu-22.04, ubuntu-22.04-arm] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: >
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends
+          clang cmake pkg-config unzip xz-utils libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+          libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan-dev libzstd-dev libglib2.0-dev
+      - run: cargo test --locked --release -p esu-core -p esu-ext
+      - run: sh scripts/release-linux.sh
+      - run: target/*-linux-gnu/release/esu --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "linux-${{ matrix.os }}", path: dist/*linux*, if-no-files-found: error, compression-level: 0 }
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: dist, merge-multiple: true }
+      - name: Tạo bản phát hành nháp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum Esu-IDE-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Esu IDE $GITHUB_REF_NAME" --generate-notes ./*
