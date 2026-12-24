@@ -3,6 +3,7 @@
 use crate::app::*;
 use crate::i18n::{t, tr};
 use esu_core::account::{self, Profile, SignIn};
+use esu_core::memory;
 use esu_core::tasks::quote;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -81,6 +82,36 @@ impl Esu {
                 this.sign_ins.remove(&p.config_dir);
                 this.persist(cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Vừa đổi tài khoản của dự án đang mở: tài khoản cũ có ghi nhớ mà tài khoản mới chưa có thì hỏi có mang theo không.
+    pub fn offer_memory(&mut self, a: Profile, b: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, name, root)) = self.cur().map(|p| (p.id, p.name.clone(), p.root.clone())) else { return };
+        let work = cx.background_executor().spawn({ let (a, b) = (a.clone(), b.clone()); async move { memory::offer(&a, &b, &root) } });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(o) = work.await else { return };
+            let mut text = tr!("{} có {} ghi nhớ của Claude về dự án này mà {} chưa có.", a.name, o.fresh + o.clash, b.name);
+            if o.clash > 0 { text += &format!(" {}", tr!("{} ghi nhớ trong đó trùng tên nhưng khác nội dung, sẽ giữ cả hai bản.", o.clash)) }
+            text += &format!("\n\n{}", tr!("Chép sang: cả hai tài khoản đều có. Ghi nhớ sẵn có của {} không bị ghi đè.", b.name));
+            text += &if o.linked { format!("\n{}", tr!("Không chuyển hẳn được, vì thư mục ghi nhớ của {} đang dùng chung với nơi khác.", a.name)) } else { format!("\n{}", tr!("Chuyển hẳn: chép xong thì xoá khỏi {}.", a.name)) };
+            let answers = [t("Để nguyên"), t("Chép sang"), t("Chuyển hẳn")];
+            let answers = &answers[..if o.linked { 2 } else { 3 }];
+            let Ok(r) = this.update_in(cx, |_, window, cx| window.prompt(PromptLevel::Info, &tr!("Mang ghi nhớ của {} sang {}?", name, b.name), Some(&text), answers, cx)) else { return };
+            let leave = match r.await { Ok(1) => true, Ok(2) => false, _ => return };
+            let who = a.name.clone();
+            let r = cx.background_executor().spawn(async move { o.run(&who, leave) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // Claude chỉ đọc ghi nhớ lúc bắt đầu phiên, nên phiên còn trống thì cho chạy lại.
+                if let Some(p) = this.by_id(id).filter(|p| p.chat.blank()) && let Some(old) = p.chat.agent.take() {
+                    cx.background_executor().spawn(async move { drop(old) }).detach();
+                }
+                match r {
+                    Ok(n) => this.say(tr!("Đã mang {n} ghi nhớ sang {}", b.name), false, cx),
+                    Err(e) => this.say(tr!("Chưa mang xong ghi nhớ, không có gì bị mất: {}", format!("{e:#}")), true, cx),
+                }
             });
         })
         .detach();

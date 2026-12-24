@@ -2158,7 +2158,7 @@ impl Esu {
             Mode::Pick | Mode::Files | Mode::Symbols => match pick {
                 Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
                 Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
-                Some(Pick::Account(a)) => self.set_profile(a, cx),
+                Some(Pick::Account(a)) => self.set_profile(a, window, cx),
                 Some(Pick::Connect(p)) => self.connect_account(p, cx),
                 Some(Pick::Task(t)) => self.terminal(Some(&t.command), &t.label, window, cx),
                 Some(Pick::Branch(b, k)) => self.git(cx, move |r| git::switch(r, &b, k)),
