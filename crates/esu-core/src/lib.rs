@@ -13,6 +13,7 @@ pub mod lexicon;
 pub mod locals;
 pub mod lsp;
 pub mod mcp;
+pub mod memory;
 pub mod os;
 pub mod process;
 pub mod progress;

@@ -33,7 +33,7 @@ pub enum Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    Attach, Mention, Rewind, History, Bookmark, CopySession, SaveSession, NewTab, Clear, Model, Effort, Mode, Mcp, Agents, Memory, Extensions, Account, Terminal, Desktop,
+    Attach, Mention, Rewind, Fork, History, Bookmark, CopySession, SaveSession, NewTab, Clear, Model, Effort, Mode, Mcp, Agents, Memory, Extensions, Account, Terminal, Desktop,
 }
 
 /// Menu đang mở phía trên ô nhập.
@@ -58,6 +58,12 @@ fn own(text: &str) -> Option<Act> {
         "/permissions" => Act::Mode,
         _ => return None,
     })
+}
+
+/// `/fork [việc]` và `/branch [tên]`: Claude Code chỉ có ở bản dòng lệnh, ở đây IDE làm bằng tab.
+fn split(text: &str) -> Option<(bool, &str)> {
+    let (cmd, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    Some((match cmd { "/fork" => true, "/branch" => false, _ => return None }, rest.trim()))
 }
 
 /// Cụm `@…` hoặc `/…` ngay trước con trỏ.
@@ -154,8 +160,8 @@ impl Esu {
             extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan"]);
         }
         let o = agent::Options {
-            binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref(), model: set.model.as_deref(), effort: set.effort.as_deref(),
-            mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), extra: &extra,
+            binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref().or(p.chat.fork.as_ref().map(|f| f.session.as_str())), model: set.model.as_deref(), effort: set.effort.as_deref(),
+            mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), fork: p.chat.session.is_none(), extra: &extra,
         };
         match agent::Agent::start(o, bridge(tx, p.id, move |e| Msg::Agent(run, e))) {
             Ok(mut a) => {
@@ -190,6 +196,10 @@ impl Esu {
             self.menu = None;
             self.chat_input.update(cx, |i, cx| i.set_value("", window, cx));
             return self.act(a, window, cx);
+        }
+        if let Some((stay, rest)) = split(&text) {
+            let rest = rest.to_string();
+            return self.fork(stay, &rest, window, cx);
         }
         let files = std::mem::take(&mut c.attached);
         if c.busy {
@@ -253,6 +263,10 @@ impl Esu {
             c.agent = None;
             self.say(tr!("Claude Code đã đóng: {e}"), true, cx);
             return false;
+        }
+        if let Some(f) = c.fork.as_mut().filter(|f| f.name.is_none() && !text.is_empty() && !text.starts_with('/')) {
+            c.title = sessions::short(&text);
+            f.name = Some(c.title.clone());
         }
         if c.title.is_empty() && c.session.is_none() && !text.starts_with('/') {
             c.title = sessions::short(&text);
@@ -364,14 +378,15 @@ impl Esu {
 
     // ---- Phiên ----
 
-    pub fn set_profile(&mut self, profile: Option<esu_core::account::Profile>, cx: &mut Context<Self>) {
+    pub fn set_profile(&mut self, profile: Option<esu_core::account::Profile>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.cur_mut() else { return };
         if p.profile != profile {
-            p.profile = profile;
+            let old = std::mem::replace(&mut p.profile, profile.clone());
             // Phiên thuộc về tài khoản cũ, không mang sang tài khoản khác.
             let gone: Vec<_> = p.drop_others().into_iter().filter_map(|c| c.agent).collect();
             cx.background_executor().spawn(async move { drop(gone) }).detach();
             self.new_chat(None, cx);
+            if let (Some(a), Some(b)) = (old, profile) { self.offer_memory(a, b, window, cx) }
         }
         self.persist(cx);
         cx.notify();
@@ -432,6 +447,47 @@ impl Esu {
         if open.is_none() && session.is_some() {
             self.open_chat(session, window, cx);
         }
+    }
+
+    /// Chép hội thoại đang hiện sang tab mới; phiên gốc còn nguyên và vẫn chạy tiếp nếu đang bận.
+    /// `/fork <việc>` giao việc cho bản chép rồi ở lại đây; còn lại thì chuyển sang bản chép, `rest` là tên của nó.
+    fn fork(&mut self, stay: bool, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return };
+        let (c, back) = (&p.chat, p.slot);
+        let Some(session) = c.session.clone().or_else(|| c.fork.as_ref().map(|f| f.session.clone())) else {
+            return self.say(t("Phiên này chưa có nội dung để chép"), false, cx);
+        };
+        let stay = stay && !rest.is_empty();
+        let name = (!stay && !rest.is_empty()).then(|| sessions::short(rest));
+        let title = name.clone().unwrap_or_else(|| tr!("Bản chép của {}", crate::chat_view::name_of_chat(c)));
+        let copy = Chat { title, rewind_to: c.rewind_to.clone(), info: c.info.clone(), model: c.model.clone(), effort: c.effort.clone(), fork: Some(Fork { session, name }), ..Default::default() };
+        self.chat_input.update(cx, |i, cx| i.set_value("", window, cx));
+        let files = self.chat_mut().map(|c| std::mem::take(&mut c.attached)).unwrap_or_default();
+        let Some(p) = self.cur_mut() else { return };
+        p.others.push(copy);
+        let at = p.others.len();
+        p.show_chat(at);
+        // Claude Code đọc hội thoại lúc khởi động, nên bật ngay: phiên gốc đi tiếp cũng không lẫn sang.
+        let ok = self.wake_agent(cx) && {
+            self.load_history(cx);
+            if stay { self.send(rest.into(), files.clone(), false, cx) } else { true }
+        };
+        let Some(p) = self.cur_mut() else { return };
+        p.show_chat(back);
+        if !ok {
+            p.others.pop();
+            p.chat.attached = files;
+            self.chat_input.update(cx, |i, cx| i.set_value(format!("/fork {rest}"), window, cx));
+            return;
+        }
+        (self.menu, self.models_menu, self.past) = (None, None, None);
+        if stay {
+            self.say(t("Bản chép đang làm việc ở tab bên cạnh"), false, cx);
+        } else {
+            self.show_chat(at, window, cx);
+            if let Some(c) = self.chat_mut() { c.attached = files }
+        }
+        cx.notify();
     }
 
     pub fn close_chat(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -504,13 +560,20 @@ impl Esu {
     /// Hiện lại hội thoại cũ, một lần cho mỗi phiên.
     pub fn load_history(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.cur_mut() else { return };
-        let (Some(id), Some(profile)) = (p.chat.session.clone(), p.profile.clone()) else { return };
+        // Bản chép chưa có phiên riêng thì đọc phiên gốc, và nhận ra tab bằng lần chạy vì mã phiên sắp đổi.
+        let copy = p.chat.fork.as_ref().filter(|_| p.chat.session.is_none()).map(|f| (f.session.clone(), p.chat.run, p.chat.rewind_to.clone()));
+        let (Some(id), Some(profile)) = (p.chat.session.clone().or_else(|| Some(copy.as_ref()?.0.clone())), p.profile.clone()) else { return };
         if std::mem::replace(&mut p.chat.loaded, true) || !p.chat.items.is_empty() {
             return;
         }
         let (root, id2, at) = (p.root.clone(), id.clone(), p.id);
-        self.background(at, cx, move || (sessions::load(&profile, &root, &id2, 300), sessions::agents(&profile, &root, &id2, 100)), move |this, ix, (lines, subs), _| {
-            let Some(c) = this.projects[ix].chats_mut().find(|c| c.session.as_ref() == Some(&id)) else { return };
+        self.background(at, cx, move || (sessions::load(&profile, &root, &id2, 300), sessions::agents(&profile, &root, &id2, 100)), move |this, ix, (mut lines, mut subs), _| {
+            let Some(c) = this.projects[ix].chats_mut().find(|c| copy.as_ref().map_or(c.session.as_ref() == Some(&id), |x| c.run == x.1)) else { return };
+            if let Some((_, _, cut)) = &copy {
+                // Agent của phiên gốc vẫn thuộc về phiên gốc.
+                subs.clear();
+                if let Some(i) = lines.iter().position(|l| matches!(l, Line::Event(Event::Reply { uuid }) if Some(uuid) == cut.as_ref())) { lines.truncate(i + 1) }
+            }
             let new = std::mem::take(&mut c.items);
             let live = std::mem::take(&mut c.subs);
             c.subs = subs.into_iter().filter(|s| !live.iter().any(|l| l.task.id == s.task.id)).map(Into::into).collect();
@@ -690,7 +753,7 @@ impl Esu {
         // Phiên cũ còn nguyên trong lịch sử; phần sau đây là một nhánh mới.
         match before {
             Some(b) => c.rewind_to = Some(b),
-            None => c.session = None,
+            None => (c.session, c.fork) = (None, None),
         }
         cx.background_executor().spawn(async move { drop(gone) }).detach();
         self.chat_input.update(cx, |i, cx| {
@@ -743,7 +806,7 @@ impl Esu {
         let groups: [(&'static str, Vec<(Act, &'static str, String)>); 5] = [
             (t("Ngữ cảnh"), vec![(Act::Attach, t("Đính kèm file…"), String::new()), (Act::Mention, t("Nhắc tới file trong dự án…"), "@".into())]),
             (t("Phiên"), vec![
-                (Act::Rewind, t("Quay lại code và hội thoại…"), String::new()), (Act::History, t("Lịch sử và phiên đã đánh dấu…"), String::new()), (Act::Bookmark, mark, String::new()),
+                (Act::Rewind, t("Quay lại code và hội thoại…"), String::new()), (Act::Fork, t("Chép hội thoại sang tab mới"), "/branch".into()), (Act::History, t("Lịch sử và phiên đã đánh dấu…"), String::new()), (Act::Bookmark, mark, String::new()),
                 (Act::CopySession, t("Sao chép phiên"), String::new()), (Act::SaveSession, t("Lưu phiên thành file…"), String::new()), (Act::NewTab, t("Phiên mới"), String::new()), (Act::Clear, t("Bắt đầu lại trong tab này"), "/clear".into()),
             ]),
             (t("Model"), vec![(Act::Model, t("Đổi model…"), model), (Act::Effort, t("Mức suy nghĩ"), self.effort()), (Act::Mode, t("Chế độ quyền…"), mode.into())]),
@@ -767,6 +830,10 @@ impl Esu {
             let score = if q.is_empty() { 0 } else { search::fuzzy(q, n)? + if n.starts_with(q) { 1000 } else { 0 } };
             Some((score, Entry::Slash(n.into(), x["description"].as_str().unwrap_or("").lines().next().unwrap_or("").into())))
         }).collect();
+        for (n, about) in [("fork", t("Giao việc cho một bản chép của hội thoại, bạn ở lại đây")), ("branch", t("Chép hội thoại rồi chuyển sang bản chép để thử hướng khác"))] {
+            let score = if q.is_empty() { Some(0) } else { search::fuzzy(q, n).map(|s| s + if n.starts_with(q) { 1000 } else { 0 }) };
+            if let Some(s) = score.filter(|_| !slash.iter().any(|x| matches!(&x.1, Entry::Slash(m, _) if m == n))) { slash.push((s, Entry::Slash(n.into(), about.into()))) }
+        }
         slash.sort_by_key(|x| std::cmp::Reverse(x.0));
         // Đã gõ tên thì lệnh của Claude lên trước: đó là thứ người dùng quen gõ sau dấu `/`.
         let mut commands = vec![];
@@ -851,6 +918,7 @@ impl Esu {
                 }
                 self.pick(Mode::Pick, t("Quay lại trước câu nào?"), all, window, cx);
             }
+            Act::Fork => self.fork(false, "", window, cx),
             Act::History => self.show_past(window, cx),
             Act::Bookmark => self.bookmark(cx),
             Act::CopySession => {
@@ -1117,6 +1185,9 @@ impl Esu {
         match e {
             Event::Started { session, model } => {
                 (c.session, c.model, c.loaded, c.rewind_to) = (Some(session), model, true, None);
+                if let (Some(n), Some(a)) = (c.fork.take().and_then(|f| f.name), &mut c.agent) {
+                    let _ = a.control("name", json!({"subtype":"rename_session","title":n}));
+                }
                 // Agent nền vừa xong đánh thức Claude làm tiếp, không phải do người dùng gửi câu mới.
                 if !c.busy && !c.items.is_empty() {
                     let back = std::mem::replace(&mut self.active, ix);
@@ -1272,7 +1343,15 @@ fn result(items: &mut [Item], id: &str, got: (String, bool), n: usize, places: V
 
 #[cfg(test)]
 mod tests {
-    use super::token;
+    use super::{split, token};
+
+    #[test]
+    fn reads_fork_and_branch() {
+        assert_eq!(split("/fork viết test\ncho a.rs"), Some((true, "viết test\ncho a.rs")));
+        assert_eq!(split("/branch"), Some((false, "")));
+        assert_eq!(split("/forks x"), None);
+        assert_eq!(split("xem /fork"), None);
+    }
 
     #[test]
     fn finds_token_before_cursor() {

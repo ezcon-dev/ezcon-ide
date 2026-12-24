@@ -51,6 +51,18 @@ pub fn status(root: &Path) -> Result<Status> {
     Ok(parse_status(&String::from_utf8_lossy(&out)))
 }
 
+/// Thư mục gốc của kho chứa `root`; với worktree là kho chính. `None` khi không nằm trong kho nào.
+pub fn main_root(root: &Path) -> Option<PathBuf> {
+    let out = run(git(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])).ok()?;
+    let text = String::from_utf8(out).ok()?;
+    let (common, top) = text.trim_end().split_once('\n')?;
+    // Submodule để `.git` ở kho cha, nên lấy thư mục làm việc của chính nó.
+    let at = PathBuf::from(common.strip_suffix("/.git").unwrap_or(top));
+    // Giữ cách viết của người dùng khi vẫn là một chỗ, vì tên thư mục của Claude tính theo từng chữ.
+    let is = |p: &Path| matches!((p.canonicalize(), at.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    Some(if is(root) { root.into() } else { at })
+}
+
 /// Dấu vân tay của mọi kho trong dự án: khác lần trước là có người hoặc công cụ vừa sửa file, commit hay đổi nhánh.
 /// `None` khi có kho không đọc được, để không báo nhầm.
 pub fn print(root: &Path) -> Option<u64> {
@@ -564,6 +576,21 @@ mod tests {
         assert_eq!(all.iter().map(|r| (r.dir.as_path(), r.status.files.len())).collect::<Vec<_>>()[..3], [("a", 1), ("b", 0), ("nhóm/c", 1)].map(|(p, n)| (Path::new(p), n)));
         run(git(&d).args(["init", "-q"])).unwrap();
         assert_eq!(find(&d)[0], PathBuf::new());
+    }
+
+    #[test]
+    fn worktrees_share_the_main_root() {
+        let d = repo();
+        save(&d, "a", "1");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let tree = d.with_file_name(format!("{}-tree", d.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&tree);
+        run(git(&d).args(["worktree", "add", "-q"]).arg(&tree)).unwrap();
+        assert_eq!(main_root(&d).as_deref(), Some(d.as_path()));
+        for p in [d.join("sub"), tree] {
+            assert_eq!(main_root(&p).unwrap().canonicalize().unwrap(), d.canonicalize().unwrap());
+        }
+        assert_eq!(main_root(&crate::files::test_dir("git-none")), None);
     }
 
     #[test]

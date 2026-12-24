@@ -14,7 +14,7 @@ pub struct Session {
     pub modified: SystemTime,
 }
 
-fn dir(p: &Profile, root: &Path) -> PathBuf {
+pub(crate) fn dir(p: &Profile, root: &Path) -> PathBuf {
     let name: String = root.to_string_lossy().encode_utf16().map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-')).collect();
     p.config_dir.join("projects").join(name)
 }

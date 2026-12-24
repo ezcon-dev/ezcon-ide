@@ -88,6 +88,8 @@ pub struct Options<'a> {
     pub mode: Option<&'a str>,
     /// Cắt hội thoại sau tin này rồi tách thành phiên mới.
     pub rewind_to: Option<&'a str>,
+    /// Chép `resume` thành phiên mới, phiên cũ giữ nguyên.
+    pub fork: bool,
     pub extra: &'a [&'a str],
 }
 
@@ -100,7 +102,10 @@ impl Agent {
         if let Some(id) = o.resume {
             cmd.args(["--resume", id]);
             if let Some(at) = o.rewind_to {
-                cmd.args(["--resume-session-at", at, "--fork-session"]);
+                cmd.args(["--resume-session-at", at]);
+            }
+            if o.fork || o.rewind_to.is_some() {
+                cmd.arg("--fork-session");
             }
         }
         for (flag, v) in [("--model", o.model), ("--effort", o.effort), ("--permission-mode", o.mode)] {
@@ -403,7 +408,7 @@ mod tests {
                     let dir = crate::files::test_dir("live");
                     let (tx, rx) = std::sync::mpsc::channel();
                     let mut a = Agent::start(
-                        Options { binary: &bin, root: &dir, profile: &p, resume: None, model: Some("haiku"), effort: None, mode: None, rewind_to: None, extra: &["--strict-mcp-config", "--setting-sources", ""] },
+                        Options { binary: &bin, root: &dir, profile: &p, resume: None, model: Some("haiku"), effort: None, mode: None, rewind_to: None, fork: false, extra: &["--strict-mcp-config", "--setting-sources", ""] },
                         tx,
                     )
                     .unwrap();

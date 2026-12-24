@@ -159,6 +159,14 @@ pub struct Attached {
     pub block: Value,
 }
 
+/// Tab là bản chép của `session` mà Claude Code chưa đặt mã phiên mới, vì chưa gửi câu nào.
+#[derive(Clone)]
+pub struct Fork {
+    pub session: String,
+    /// Tên cho phiên mới; trống thì lấy câu đầu tiên. Không đặt thì nó trùng tên phiên gốc.
+    pub name: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub items: Vec<Item>,
@@ -185,6 +193,7 @@ pub struct Chat {
     pub last_reply: Option<String>,
     /// Lần chạy tới cắt hội thoại sau tin này.
     pub rewind_to: Option<String>,
+    pub fork: Option<Fork>,
     /// Đã đọc lại lịch sử của `session`.
     pub loaded: bool,
     pub cost: f64,
@@ -208,7 +217,7 @@ pub struct Chat {
 
 impl Chat {
     pub fn blank(&self) -> bool {
-        self.session.is_none() && self.items.is_empty() && !self.busy
+        self.session.is_none() && self.fork.is_none() && self.items.is_empty() && !self.busy
     }
 
     /// Đang làm việc, kể cả khi chỉ còn agent nền chạy. Dừng tiến trình lúc này là mất việc.

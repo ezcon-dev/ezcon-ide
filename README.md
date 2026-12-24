@@ -15,7 +15,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron, no webview.
 - **Many projects, one window.** Switch with one click. Idle projects cool down, then sleep: their language servers and processes stop, and tabs, cursor positions and unsaved text are kept on disk. You set the RAM budget.
 - **Code intelligence without setup.** Syntax colours, completion, errors while you type, find references and rename across a project work without a language server. If a language server such as rust-analyzer or gopls is installed, Esu IDE uses it too.
 - **Documents you can read, not just edit.** Markdown, LaTeX, PDF, Word, PowerPoint, spreadsheets, CSV, Jupyter notebooks, EPUB and more open as a document. Switch to the source, or see both side by side, with one click.
-- **Claude Code, one account per project.** Several sessions in tabs, permission prompts, plan review, session history, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
+- **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
 - **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
 - **Security checks.** Known vulnerabilities in your dependencies (matched on your machine), OWASP Top 10 code scanning with Semgrep, and leaked-secret search with Gitleaks.

@@ -2,6 +2,13 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Added
+
+- When you change the Claude account of a project, Esu IDE offers to copy or move Claude's memories about that project to the new account. Nothing in the new account is overwritten.
+- `/fork [task]` gives a task to a copy of the conversation in another tab while you stay where you are, and `/branch [name]` copies the conversation and switches to the copy.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added
