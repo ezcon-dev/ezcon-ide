@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Có `yr` thì test tìm mã độc mới chạy thật thay vì bỏ qua.
+      - run: sh scripts/fetch-yara.sh
       - run: cargo test --locked --no-fail-fast -p esu-core -p esu-doc -p esu-ext
       - run: cargo test --locked --manifest-path engines/esu-sec/Cargo.toml
       # Phần giao diện cần nhiều thư viện hệ thống nên chỉ kiểm đầy đủ trên Linux.

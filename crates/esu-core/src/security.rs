@@ -38,6 +38,8 @@ pub struct Report {
 #[serde(default)]
 pub struct Finding {
     pub id: String,
+    /// Các mã khác của cùng mục, vd. `MAL-…` của một gói độc hại.
+    pub aliases: Vec<String>,
     #[serde(alias = "title")]
     pub summary: String,
     pub level: Level,

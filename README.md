@@ -19,7 +19,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron: the editor and ever
 - **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
 - **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
-- **Security checks.** Known vulnerabilities in your dependencies (matched on your machine), OWASP Top 10 code scanning with Semgrep, and leaked-secret search with Gitleaks.
+- **Security checks.** Known vulnerabilities in your dependencies (matched on your machine), OWASP Top 10 code scanning with Semgrep, leaked-secret search with Gitleaks, and malware search in the project, a commit, a branch or a pull request with YARA-X.
 - **Extensions** as sandboxed WebAssembly that must ask for each permission. VS Code extensions do not run here.
 - **English and Vietnamese** interface. Other languages can be added by an extension.
 
@@ -65,6 +65,8 @@ There is no telemetry and no Esu IDE account. The app contacts these services:
 | GitHub releases of this project | When the app opens, then every 6 hours, to look for a new version. Packaged builds only | Settings |
 | OSV, CVE List, CISA KEV, FIRST EPSS | Every few hours, to download vulnerability data. Your dependency names are not sent | Settings |
 | semgrep.dev | When you run the first OWASP scan, to download the rules | Do not run the scan |
+| GitHub (DataDog/guarddog) | When you search for malware, at most once a day, to download the rules | Do not run the search |
+| The Git remote of the project | When you scan a pull request, to fetch it | Do not scan pull requests |
 | Extension marketplaces | Only those you add yourself | Remove the marketplace |
 | Websites | Only those you open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
 
@@ -88,6 +90,6 @@ Bug reports, translations and code are welcome, in English or Vietnamese. Start 
 
 ## License
 
-[Apache License 2.0](LICENSE). Release packages also contain Semgrep, Gitleaks and other components under [their own licenses](third-party/NOTICE.md).
+[Apache License 2.0](LICENSE). Release packages also contain Semgrep, Gitleaks, YARA-X and other components under [their own licenses](third-party/NOTICE.md).
 
 Esu IDE is an independent project. It is not made or endorsed by Anthropic, Semgrep, Gitleaks or Microsoft. Claude is a trademark of Anthropic.

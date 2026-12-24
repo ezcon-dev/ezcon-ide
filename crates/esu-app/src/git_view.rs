@@ -335,7 +335,7 @@ impl Esu {
             Some(Ok(d)) => d,
         };
         let (subject, body) = d.message.split_once('\n').unwrap_or((&d.message, ""));
-        let (copy, from) = (id.clone(), id.clone());
+        let (copy, from, scan) = (id.clone(), id.clone(), id.clone());
         let files: Vec<(char, PathBuf)> = d.files.clone();
         let what = (id.clone(), d.parent.clone());
         let n = files.len();
@@ -350,7 +350,11 @@ impl Esu {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                         this.say(t("Đã sao chép mã commit"), false, cx);
                     }))))
-                .child(button("commit-branch", t("Tạo nhánh từ đây"), false).on_click(cx.listener(move |this, _, w, cx| this.new_branch(Some(from.clone()), w, cx)))))
+                .child(button("commit-branch", t("Tạo nhánh từ đây"), false).on_click(cx.listener(move |this, _, w, cx| this.new_branch(Some(from.clone()), w, cx))))
+                .child(button("commit-malware", t("Tìm mã độc trong commit này"), false).on_click(cx.listener(move |this, _, w, cx| {
+                    let Some(repo) = this.cur().map(|p| p.repo.clone()) else { return };
+                    this.scan_malware(esu_core::malware::Scope::Commit(repo, scan.clone()), w, cx);
+                }))))
             .child(heading(tr!("FILE THAY ĐỔI ({n})")).border_t_1().border_color(c(LINE)))
             .child(uniform_list("commit-files", n, cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                 range.map(|i| {

@@ -59,7 +59,7 @@ pub fn set(cx: &mut App) {
         ]),
         menu(t("Chạy"), vec![
             item(Cmd::StartDebug), item(Cmd::StopDebug), item(Cmd::StepOver), item(Cmd::StepIn), item(Cmd::StepOut), item(Cmd::Breakpoint), line(), item(Cmd::RunTask), line(),
-            item(Cmd::ScanCves), item(Cmd::ScanCode), item(Cmd::ScanSecrets),
+            item(Cmd::ScanCves), item(Cmd::ScanCode), item(Cmd::ScanSecrets), item(Cmd::ScanMalware), item(Cmd::ScanPull),
         ]),
         menu("Claude", vec![
             item(Cmd::NewChat), item(Cmd::History), item(Cmd::StopClaude), line(), item(Cmd::ClaudeMode), item(Cmd::AgentGraph), line(),

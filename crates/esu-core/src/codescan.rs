@@ -1,4 +1,5 @@
 //! Quét mã nguồn: lỗi OWASP Top 10 bằng Semgrep, khoá bị lộ bằng Gitleaks. Chỉ đọc file.
+//! Mã độc nằm ở `malware`.
 use crate::process::Managed;
 use crate::security::Level;
 use anyhow::{Context, Result, bail};
@@ -14,11 +15,12 @@ use std::time::Duration;
 pub enum Kind {
     Owasp,
     Secrets,
+    Malware,
 }
 
 impl Kind {
     pub fn program(self) -> &'static str {
-        match self { Kind::Owasp => "semgrep", Kind::Secrets => "gitleaks" }
+        match self { Kind::Owasp => "semgrep", Kind::Secrets => "gitleaks", Kind::Malware => "yr" }
     }
 }
 
@@ -31,7 +33,7 @@ pub struct Issue {
     pub rule: String,
     pub message: String,
     pub level: Level,
-    /// Vd. `A05:2025 - Injection`.
+    /// Vd. `A05:2025 - Injection`; với mã độc là nhóm hành vi.
     pub owasp: Option<String>,
     pub link: Option<String>,
 }
@@ -40,8 +42,12 @@ pub struct Issue {
 pub struct Report {
     pub issues: Vec<Issue>,
     pub files: usize,
-    /// File Semgrep không đọc trọn được.
+    /// File không đọc trọn được.
     pub partial: usize,
+    /// Những phần chưa kiểm tra được, để không ai tưởng là sạch.
+    pub notes: Vec<String>,
+    /// Chỉ quét phần thay đổi này, không phải cả dự án.
+    pub change: Option<crate::malware::Change>,
 }
 
 /// Bỏ đi là dừng lượt quét.
@@ -80,11 +86,11 @@ fn semgrep(bytes: &[u8]) -> Result<Report> {
         }
     }).collect();
     tidy(&mut issues);
-    Ok(Report { issues, files: v["paths"]["scanned"].as_array().map_or(0, Vec::len), partial: v["errors"].as_array().map_or(0, Vec::len) })
+    Ok(Report { issues, files: v["paths"]["scanned"].as_array().map_or(0, Vec::len), partial: v["errors"].as_array().map_or(0, Vec::len), ..Report::default() })
 }
 
 /// Nặng trước, bỏ mục trùng.
-fn tidy(issues: &mut Vec<Issue>) {
+pub(crate) fn tidy(issues: &mut Vec<Issue>) {
     issues.sort_by(|a, b| b.level.cmp(&a.level).then_with(|| (&a.file, a.line, &a.rule).cmp(&(&b.file, b.line, &b.rule))));
     issues.dedup_by(|a, b| (&a.file, a.line, &a.rule) == (&b.file, b.line, &b.rule));
 }
@@ -168,6 +174,7 @@ fn command(kind: Kind, root: &Path, own: Option<&Path>) -> Result<Command> {
                 c.arg("--config").arg(f);
             }
         }
+        Kind::Malware => unreachable!(),
     }
     Ok(c)
 }
@@ -176,8 +183,13 @@ pub fn scan(kind: Kind, root: &Path, own: Option<&Path>, stop: &AtomicBool) -> R
     run(kind, root, command(kind, root, own)?, stop)
 }
 
-fn run(kind: Kind, root: &Path, mut c: Command, stop: &AtomicBool) -> Result<Report> {
-    let name = kind.program();
+fn run(kind: Kind, root: &Path, c: Command, stop: &AtomicBool) -> Result<Report> {
+    let (bytes, _) = exec(kind.program(), root, c, stop)?;
+    match kind { Kind::Owasp => semgrep(&bytes), Kind::Secrets => gitleaks(&bytes, root), Kind::Malware => unreachable!() }
+}
+
+/// Chạy một công cụ quét, dừng được giữa chừng. Trả về đầu ra và những gì nó cảnh báo.
+pub(crate) fn exec(name: &str, root: &Path, mut c: Command, stop: &AtomicBool) -> Result<(Vec<u8>, String)> {
     c.current_dir(root).env("PATH", crate::rpc::search_path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut m = Managed::spawn(&mut c).with_context(|| format!("Không chạy được {name}"))?;
     let (mut out, mut err) = (m.child.stdout.take().unwrap(), m.child.stderr.take().unwrap());
@@ -194,12 +206,13 @@ fn run(kind: Kind, root: &Path, mut c: Command, stop: &AtomicBool) -> Result<Rep
         std::thread::sleep(Duration::from_millis(100));
     };
     let bytes = all.join().ok().with_context(|| format!("Không đọc được kết quả của {name}"))??;
+    let notes = notes.join().unwrap_or_default();
     // Hỏng thì phải báo hỏng, không được hiện là sạch.
     if !status.success() {
-        let why: String = notes.join().unwrap_or_default().chars().take(400).collect();
+        let why: String = notes.chars().take(400).collect();
         bail!("{}", if why.is_empty() { format!("{name} dừng bất thường: {status}") } else { why });
     }
-    match kind { Kind::Owasp => semgrep(&bytes), Kind::Secrets => gitleaks(&bytes, root) }
+    Ok((bytes, notes))
 }
 
 /// Yêu cầu gửi cho Claude.
