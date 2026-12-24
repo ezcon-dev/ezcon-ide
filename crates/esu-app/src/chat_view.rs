@@ -89,7 +89,7 @@ impl Esu {
                     .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(4.)).children(files.iter().enumerate().map(|(n, f)| file_chip(("sent", i * 100 + n), f))))))
                 .children(uuid.clone().filter(|_| !busy).map(|u| icon_button(("rewind", i), I::Undo2, t("Quay lại trước câu này")).size(px(20.)).on_click(cx.listener(move |this, _, _, cx| this.rewind(u.clone(), cx)))))
                 .into_any_element(),
-            Item::Text(x) => step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown(("md", i), x.clone()).selectable(true))).into_any_element(),
+            Item::Text(x) => step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown(("md", i), x.clone()).on_link_click(crate::view::link(cx)).selectable(true))).into_any_element(),
             Item::Thinking { text, open } => step(MUT, false).child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                 .child(self.fold(("think", i), t("Suy nghĩ").into(), text.lines().next().unwrap_or("").into(), *open, i, cx))
                 .when(*open, |d| d.child(div().text_color(c(MUT)).text_size(px(12.)).child(text.clone()))))
@@ -155,7 +155,7 @@ impl Esu {
                 .into_any_element(),
             Item::Plan { plan, answer, .. } => card(answer.is_none())
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t("Kế hoạch của Claude")))
-                .child(div().child(TextView::markdown(("plan", i), plan.clone()).selectable(true)))
+                .child(div().child(TextView::markdown(("plan", i), plan.clone()).on_link_click(crate::view::link(cx)).selectable(true)))
                 .map(|d| match answer {
                     None => d.child(div().flex().flex_wrap().gap(px(8.))
                         .child(button(("plan-go", i), t("Duyệt, tự sửa file"), true).on_click(cx.listener(move |this, _, _, cx| this.answer_plan(i, true, true, cx))))
@@ -387,7 +387,7 @@ impl Esu {
             list = list.child(self.chat_item(i, x, ch.busy, cx));
         }
         if !ch.delta.is_empty() {
-            list = list.child(step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown("md-live", ch.delta.clone()))));
+            list = list.child(step(MUT, false).child(div().flex_1().min_w_0().child(TextView::markdown("md-live", ch.delta.clone()).on_link_click(crate::view::link(cx)))));
         }
         if ch.busy && !ch.items.iter().any(Item::waiting) {
             let time = ch.since.map(|s| clock(s.elapsed().as_secs())).unwrap_or_default();

@@ -24,6 +24,8 @@ pub struct TabState {
     /// Tên file bản nháp khi có thay đổi chưa lưu.
     pub draft: Option<String>,
     pub view: View,
+    /// Tab trang web: địa chỉ đang mở, khi đó `path` trống.
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +98,8 @@ pub struct AppState {
     pub theme: String,
     /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
     pub source_first: bool,
+    /// Mở link web ngay trong app. `None` là chưa chọn.
+    pub links_here: Option<bool>,
     /// Nhắc phần tiếp theo khi gõ prompt. Tắt sẵn: chữ chưa gửi cũng tới Claude và tốn hạn mức.
     pub prompt_hints: bool,
     pub cve: CveSettings,
@@ -210,7 +214,7 @@ mod tests {
             root: "/p".into(),
             profile: None,
             state: State::Asleep,
-            tabs: vec![TabState { path: "/p/a.go".into(), cursor: 7, scroll: 1.5, draft: Some(draft.clone()), view: View::Both }],
+            tabs: vec![TabState { path: "/p/a.go".into(), cursor: 7, scroll: 1.5, draft: Some(draft.clone()), view: View::Both, url: None }, TabState { url: Some("https://a.b".into()), ..Default::default() }],
             active_tab: 0,
             expanded: vec![],
             session: Some("s1".into()),

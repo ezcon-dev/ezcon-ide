@@ -37,6 +37,12 @@ gpui-kit = { workspace = true, features = [
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
+# Trang web hiện bằng trình duyệt có sẵn của hệ điều hành (WebKit, WebView2), không kèm Chromium. Linux chưa có:
+# WebKitGTK không nhúng được vào cửa sổ Wayland, nên link mở ở trình duyệt ngoài.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+gpui-webview = "1.1"
+wry = "0.57"
+
 # Trên macOS, Finder tự chuyển vào Thùng rác.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 trash = "5.4"

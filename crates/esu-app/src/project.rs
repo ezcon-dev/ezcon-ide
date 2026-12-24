@@ -2,6 +2,7 @@
 use crate::agents::Sub;
 use crate::language::Doc;
 use crate::reader::Reader;
+use crate::web::Web;
 use crate::term_view::TermView;
 use esu_core::account::Profile;
 use esu_core::governor::State;
@@ -100,6 +101,7 @@ pub enum Tab {
     File(Box<FileTab>),
     Image(ImageTab),
     Doc(DocTab),
+    Web(Entity<Web>),
     Diff(DiffTab),
     Page(Page),
 }

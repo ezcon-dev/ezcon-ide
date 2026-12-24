@@ -25,6 +25,7 @@ mod term_view;
 mod ui;
 mod update;
 mod view;
+mod web;
 
 use app::{COMMANDS, Cmd, Do, Esu, Switch};
 use menus::*;

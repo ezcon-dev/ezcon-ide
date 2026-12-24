@@ -481,9 +481,12 @@ impl Reader {
         }).detach();
     }
 
-    fn follow(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, url: &str, out: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(a) = url.strip_prefix('#') { return self.go(unescape(a), cx) }
-        if ["http://", "https://", "mailto:"].iter().any(|p| url.to_lowercase().starts_with(p)) { return cx.open_url(url) }
+        if ["http://", "https://", "mailto:"].iter().any(|p| url.to_lowercase().starts_with(p)) {
+            let (esu, url) = (self.esu.clone(), url.to_string());
+            return window.defer(cx, move |window, cx| { let _ = esu.update(cx, |e, cx| e.browse(&url, out, window, cx)); });
+        }
         if url.contains("://") && !url.starts_with("file://") { return }
         let (to, anchor) = url.trim_start_matches("file://").split_once('#').unwrap_or((url.trim_start_matches("file://"), ""));
         let dir = self.path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -576,7 +579,7 @@ impl Reader {
                 TextView::new(state).scrollable(true).selectable(true).style(TextViewStyle::default().paragraph_gap(rems(0.9)).table(wide))
                     .when(!*html, |v| v.markdown_extensions(extensions))
                     .image_source(move |u| pictures.get(u))
-                    .on_link_click(move |u, _, window, cx| { let _ = on_link.update(cx, |this, cx| this.follow(u, window, cx)); })
+                    .on_link_click(move |u, e, window, cx| { let out = e.modifiers().secondary(cx); let _ = on_link.update(cx, |this, cx| this.follow(u, out, window, cx)); })
                     .when(self.kind == Kind::Markdown && self.editor.is_some(), |v| v.on_task_toggle(move |e, window, cx| { let _ = on_tick.update(cx, |this, cx| this.tick(e.marker_range(), e.checked(), window, cx)); }))
                     .text_size(px(14.)).line_height(relative(1.65)).px(px(side)).py(px(20.)).into_any_element()
             }
