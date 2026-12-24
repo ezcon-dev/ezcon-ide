@@ -75,6 +75,8 @@ fn broken_imports() {
 #[test]
 fn unused_code() {
     wrong(&[("a.go", "package a\n\nimport \"os\"\n\nfunc F() int { return 1 }\n")], &["3 unused: os được import nhưng không dùng"]);
+    wrong(&[("a.go", "package a\n\nimport r \"math/rand/v2\"\n\nfunc F() int { return 1 }\n")], &["3 unused: r được import nhưng không dùng"]);
+    clean(&[("a.go", "package a\n\nimport (\n\t_ \"embed\"\n\t\"math/rand/v2\"\n\t\"example.com/x-go\"\n)\n\nfunc F() int { return rand.Int() }\n")]);
     wrong(&[("a.py", "import os\nimport sys\n\nprint(sys.argv)\n")], &["1 unused: os được import nhưng không dùng"]);
     let v = found(&[("a.ts", "export function f() {\n  return 1;\n  console.log(2);\n}\n")]);
     assert!(v.len() == 1 && v[0].starts_with("3 unreachable"), "{v:?}");

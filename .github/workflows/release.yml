@@ -96,6 +96,7 @@ jobs:
         with: { name: windows-x64, path: dist/*windows*, if-no-files-found: error, compression-level: 0 }
   linux:
     strategy:
+      fail-fast: false
       matrix: { os: [ubuntu-22.04, ubuntu-22.04-arm] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
