@@ -2,7 +2,7 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
-## Unreleased (0.2.0)
+## 0.2.0 (2026-12-24)
 
 First version prepared for public release.
 
