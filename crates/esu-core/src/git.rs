@@ -31,14 +31,14 @@ impl Change {
     }
 }
 
-fn git(root: &Path) -> Command {
+pub(crate) fn git(root: &Path) -> Command {
     let mut c = crate::os::command("git");
     c.arg("--no-optional-locks").args(["-c", "core.quotepath=off"]).arg("-C").arg(root);
     c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").stdin(Stdio::null());
     c
 }
 
-fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+pub(crate) fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output().context("Không chạy được git")?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
@@ -448,7 +448,7 @@ pub struct Detail {
     pub files: Vec<(char, PathBuf)>,
 }
 
-fn compare(root: &Path, parent: Option<&str>, id: &str, how: &[&str]) -> Command {
+pub(crate) fn compare(root: &Path, parent: Option<&str>, id: &str, how: &[&str]) -> Command {
     let mut c = git(root);
     c.args(["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"]).args(how).args(parent).arg(id);
     c

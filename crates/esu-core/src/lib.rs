@@ -12,6 +12,7 @@ pub mod imports;
 pub mod lexicon;
 pub mod locals;
 pub mod lsp;
+pub mod malware;
 pub mod mcp;
 pub mod os;
 pub mod process;

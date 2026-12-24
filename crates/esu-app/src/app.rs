@@ -14,7 +14,7 @@ use esu_core::search::{self, Query};
 use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState, View};
 use esu_core::term::{self, Terminal};
 use esu_core::touch::{self, Touch};
-use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, sessions, tasks};
+use esu_core::{agent, codescan, dap, files, git, lsp, malware, process, progress, security, sessions, tasks};
 use esu_doc::Kind;
 use esu_ext::install::Extensions;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, RopeExt as _, TextareaState};
@@ -92,7 +92,7 @@ pub fn remember_executable() {
 pub enum Cmd {
     QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
-    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, ScanMalware, ScanPull, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
     OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside,
 }
@@ -106,7 +106,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 71] = [
+pub const COMMANDS: [(Cmd, &str, &str); 73] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -147,6 +147,8 @@ pub const COMMANDS: [(Cmd, &str, &str); 71] = [
     (Cmd::AskClaudeCves, "Bảo mật: Nhờ Claude phân tích", ""),
     (Cmd::ScanCode, "Bảo mật: Quét mã nguồn theo OWASP Top 10", ""),
     (Cmd::ScanSecrets, "Bảo mật: Tìm khoá và mật khẩu bị lộ", ""),
+    (Cmd::ScanMalware, "Bảo mật: Tìm mã độc trong dự án", ""),
+    (Cmd::ScanPull, "Bảo mật: Tìm mã độc trong pull request hoặc nhánh", ""),
     (Cmd::NewChat, "Claude: Phiên mới", ""),
     (Cmd::StopClaude, "Claude: Dừng trả lời", ""),
     (Cmd::Account, "Claude: Chọn tài khoản cho dự án", ""),
@@ -235,6 +237,8 @@ pub enum Mode {
     Market,
     NewAccount,
     NewBranch,
+    /// Số pull request, hoặc một nhánh trong danh sách.
+    ScanPull,
 }
 
 pub struct Palette {
@@ -1549,9 +1553,9 @@ impl Esu {
 
     /// Quét mã nguồn, kết quả hiện ở trang riêng. Đang quét thì dừng.
     pub fn scan_code(&mut self, kind: codescan::Kind, window: &mut Window, cx: &mut Context<Self>) {
-        let own = esu_core::os::bundled(&esu_core::os::exe(match kind { codescan::Kind::Owasp => "semgrep/osemgrep", codescan::Kind::Secrets => "gitleaks/gitleaks" }));
+        let own = esu_core::os::bundled(&esu_core::os::exe(match kind { codescan::Kind::Owasp => "semgrep/osemgrep", codescan::Kind::Secrets => "gitleaks/gitleaks", codescan::Kind::Malware => "yara-x/yr" }));
         if own.is_none() && esu_core::rpc::which(kind.program()).is_none() {
-            return self.offer_install(kind.program(), window, cx);
+            return self.offer_install(if kind == codescan::Kind::Malware { "yara-x" } else { kind.program() }, window, cx);
         }
         self.page(Page::Code(kind), window, cx);
         let Some(p) = self.cur_mut() else { return };
@@ -1562,15 +1566,43 @@ impl Esu {
         let (flag, mine) = (stop.0.clone(), stop.0.clone());
         p.code[kind as usize].running = Some(stop);
         let (root, id) = (p.root.clone(), p.id);
-        let work = move || codescan::scan(kind, &root, own.as_deref(), &flag).map_err(|e| format!("{e:#}"));
+        let scope = p.code[kind as usize].scope.clone();
+        let work = move || match kind {
+            codescan::Kind::Malware => malware::scan(&root, &scope, own.as_deref(), &flag),
+            _ => codescan::scan(kind, &root, own.as_deref(), &flag),
+        }.map_err(|e| format!("{e:#}"));
         self.background(id, cx, work, move |this, ix, r, _| {
             let s = &mut this.projects[ix].code[kind as usize];
             // Đã dừng, hoặc một lượt mới hơn đang chạy: giữ kết quả cũ.
             if s.running.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, &mine)) {
-                *s = CodeScan { report: Some(r), ..CodeScan::default() };
+                *s = CodeScan { report: Some(r), scope: std::mem::take(&mut s.scope), ..CodeScan::default() };
             }
         });
         cx.notify();
+    }
+
+    /// Quét mã độc trong một phần khác của dự án. Bỏ lượt đang chạy và kết quả của phần trước.
+    pub fn scan_malware(&mut self, scope: malware::Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur_mut() else { return };
+        let s = &mut p.code[codescan::Kind::Malware as usize];
+        if s.scope != scope {
+            *s = CodeScan { scope, ..CodeScan::default() };
+        }
+        self.scan_code(codescan::Kind::Malware, window, cx);
+    }
+
+    /// Mở chỗ được báo: dòng trong file, hoặc phần thay đổi khi đã quét một commit hay pull request.
+    pub fn open_issue(&mut self, kind: codescan::Kind, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cur() else { return };
+        let Some(Ok(r)) = &p.code[kind as usize].report else { return };
+        let Some(f) = r.issues.get(i) else { return };
+        match r.change.clone() {
+            Some(c) => self.open_diff(DiffTab { repo: c.repo, path: f.file.clone(), staged: false, commit: Some((c.head, c.base)), against: None, hunks: vec![] }, cx),
+            None => {
+                let (path, at) = (p.root.join(&f.file), (f.line - 1, f.column - 1));
+                self.open(&path, Some(at), None, window, cx);
+            }
+        }
     }
 
     pub fn ask_code(&mut self, kind: codescan::Kind, only: Option<usize>, cx: &mut Context<Self>) {
@@ -1580,7 +1612,7 @@ impl Esu {
             None => r.issues.iter().take(20).collect(),
         };
         if !items.is_empty() {
-            let prompt = codescan::prompt(kind, &items);
+            let prompt = if kind == codescan::Kind::Malware { malware::prompt(r, &items) } else { codescan::prompt(kind, &items) };
             self.ask(prompt, cx);
         }
     }
@@ -2115,6 +2147,14 @@ impl Esu {
                 self.git(cx, move |r| git::create_branch(r, &text, from.as_deref()));
             }
             Mode::NewBranch => {}
+            Mode::ScanPull => {
+                let Some(repo) = self.cur().map(|p| p.repo.clone()) else { return };
+                match (malware::pull_number(&text), pick) {
+                    (Some(n), _) => self.scan_malware(malware::Scope::Pull(repo, n), window, cx),
+                    (None, Some(Pick::Branch(b, _))) => self.scan_malware(malware::Scope::Branch(repo, b), window, cx),
+                    _ => self.say(t("Hãy gõ số pull request, dán địa chỉ của nó, hoặc chọn một nhánh"), true, cx),
+                }
+            }
             Mode::Pick | Mode::Files | Mode::Symbols => match pick {
                 Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
                 Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
@@ -2371,6 +2411,13 @@ impl Esu {
             Cmd::AskClaudeCves => self.ask_cves(None, cx),
             Cmd::ScanCode => self.scan_code(codescan::Kind::Owasp, window, cx),
             Cmd::ScanSecrets => self.scan_code(codescan::Kind::Secrets, window, cx),
+            Cmd::ScanMalware => self.scan_malware(malware::Scope::Project, window, cx),
+            Cmd::ScanPull => {
+                let Some(p) = self.cur().filter(|p| p.git.is_some()) else { return self.say(t("Thư mục này chưa phải kho git."), true, cx) };
+                let all = git::refs(&p.repo_root()).unwrap_or_default().into_iter().filter(|r| r.kind != git::RefKind::Tag)
+                    .map(|r| (r.name.clone().into(), if r.kind == git::RefKind::Remote { "remote" } else { "" }.into(), Pick::Branch(r.name, r.kind))).collect();
+                self.pick(Mode::ScanPull, t("Số pull request, địa chỉ của nó, hoặc tên nhánh"), all, window, cx);
+            }
             Cmd::NewChat => self.add_chat(None, window, cx),
             Cmd::History => self.act(crate::chat::Act::History, window, cx),
             Cmd::ClaudeMode => self.act(crate::chat::Act::Mode, window, cx),

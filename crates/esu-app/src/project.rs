@@ -8,7 +8,7 @@ use esu_core::governor::State;
 use esu_core::sessions::Live;
 use esu_core::store::{ProjectState, View};
 use esu_core::symbols::Index;
-use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
+use esu_core::{agent, codescan, dap, files, git, lsp, malware, progress, security, tasks};
 use gpui_kit::component::input::{EditorState, InputState, LineDecorationCollection};
 use esu_core::touch::Touch;
 use gpui_kit::*;
@@ -62,6 +62,8 @@ pub struct CodeScan {
     pub running: Option<codescan::Stop>,
     /// Mục đang xem chi tiết.
     pub pick: Option<usize>,
+    /// Phần được quét; chỉ quét mã độc mới có loại khác ngoài cả dự án.
+    pub scope: malware::Scope,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -312,7 +314,7 @@ pub struct Project {
     pub report: Option<Result<security::Report, String>>,
     pub scanning: bool,
     /// Theo thứ tự của `codescan::Kind`.
-    pub code: [CodeScan; 2],
+    pub code: [CodeScan; 3],
     pub progress: Option<progress::Progress>,
     pub tasks: Vec<tasks::Task>,
     pub breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>,

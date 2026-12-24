@@ -13,10 +13,11 @@ cargo build --locked --release -p esu-app --target $t
 cargo build --locked --release --manifest-path engines/esu-sec/Cargo.toml --target-dir target/esu-sec --target $t
 sh scripts/fetch-semgrep.sh windows x64
 sh scripts/fetch-gitleaks.sh windows x64
+sh scripts/fetch-yara.sh windows x64
 name="Esu-IDE-$version-windows-x64" dir=target/windows
 rm -rf "$dir"; mkdir -p "$dir/$name/resources" dist
 cp target/$t/release/esu.exe target/esu-sec/$t/release/esu-sec.exe "$dir/$name/"
-cp -R target/semgrep target/gitleaks LICENSE NOTICE third-party/NOTICE.md "$dir/$name/resources/"
+cp -R target/semgrep target/gitleaks target/yara-x LICENSE NOTICE third-party/NOTICE.md "$dir/$name/resources/"
 python scripts/licenses.py "$dir/$name/resources/THIRD-PARTY-LICENSES.txt"
 cp scripts/gitleaks.toml "$dir/$name/resources/gitleaks/"
 rm -f "dist/$name.zip"

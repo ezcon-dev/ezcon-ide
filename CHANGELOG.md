@@ -2,6 +2,12 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Added
+
+- Malware search. It checks source code with YARA rules (GuardDog's, refreshed daily, plus rules for things that run by themselves when you open a folder, install a package or start CI) and dependencies against the OpenSSF list of malicious packages. It can scan the whole project, one commit, a branch, or a pull request, which is read without being checked out.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added

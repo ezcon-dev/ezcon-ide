@@ -16,11 +16,12 @@ cargo build --locked --release -p esu-app --target $t
 cargo build --locked --release --manifest-path engines/esu-sec/Cargo.toml --target-dir "$out/esu-sec" --target $t
 sh scripts/fetch-semgrep.sh linux $arch
 sh scripts/fetch-gitleaks.sh linux $arch
+sh scripts/fetch-yara.sh linux $arch
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 app="$tmp/deb/opt/esu-ide"
 mkdir -p "$app/resources" "$tmp/deb/usr/bin" "$tmp/deb/usr/share/applications" "$tmp/deb/usr/share/icons/hicolor/scalable/apps" "$tmp/deb/DEBIAN" dist
 cp "$out/$t/release/esu" "$out/esu-sec/$t/release/esu-sec" "$app/"
-cp -R target/semgrep target/gitleaks LICENSE NOTICE third-party/NOTICE.md "$app/resources/"
+cp -R target/semgrep target/gitleaks target/yara-x LICENSE NOTICE third-party/NOTICE.md "$app/resources/"
 python3 scripts/licenses.py "$app/resources/THIRD-PARTY-LICENSES.txt"
 mkdir -p "$tmp/deb/usr/share/doc/esu-ide"; cat NOTICE LICENSE > "$tmp/deb/usr/share/doc/esu-ide/copyright"
 cp scripts/gitleaks.toml "$app/resources/gitleaks/"

@@ -7,6 +7,7 @@ use crate::file_icon::{file_icon, folder_icon};
 use crate::ui::*;
 use esu_core::governor::State;
 use esu_core::codescan::Kind;
+use esu_core::malware::Scope;
 use esu_core::security::{Finding, Level};
 use esu_core::store::View;
 use esu_core::{files, git};
@@ -456,6 +457,11 @@ impl Esu {
             .child(div().p(px(12.)).flex().flex_col().gap(px(8.))
                 .child(button("scan-code", if p.code[Kind::Owasp as usize].running.is_some() { t("Dừng quét OWASP") } else { t("Quét theo OWASP Top 10") }, false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ScanCode, w, cx))))
                 .child(button("scan-secrets", if p.code[Kind::Secrets as usize].running.is_some() { t("Dừng tìm khoá") } else { t("Tìm khoá bị lộ") }, false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ScanSecrets, w, cx)))))
+            .child(heading(t("MÃ ĐỘC")))
+            .child(note(t("Đối chiếu mã nguồn với luật YARA và thư viện với danh sách gói độc hại. Không chạy gì của dự án, mã nguồn không bị gửi đi.")))
+            .child(div().p(px(12.)).flex().flex_col().gap(px(8.))
+                .child(button("scan-malware", if matches!(&p.code[Kind::Malware as usize], s if s.running.is_some() && s.scope == Scope::Project) { t("Dừng tìm mã độc") } else { t("Tìm mã độc trong dự án") }, false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ScanMalware, w, cx))))
+                .child(button("scan-pull", t("Quét pull request hoặc nhánh…"), false).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::ScanPull, w, cx)))))
             .into_any_element()
     }
 
@@ -474,7 +480,7 @@ impl Esu {
                 Tab::Image(i) => (name_of(&i.path), INK, false),
                 Tab::Doc(d) => (name_of(&d.path), INK, false),
                 Tab::Diff(d) => (if let Some(a) = &d.against { format!("{} ↔ {}", name_of(a), name_of(&d.path)) } else { format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }) }, INK, false),
-                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
+                Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Code(Kind::Malware) => t("Mã độc").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
             div().id(("tab", i)).role(Role::Tab).aria_label(name.clone()).h_full().flex_none().flex().items_center().gap(px(8.)).pl(px(14.)).pr(px(6.)).border_r_1().border_color(c(LINE)).cursor_pointer().relative()
                 .when(on, |d| d.child(div().absolute().left_0().right_0().top_0().h(px(2.)).bg(c(ACC))))
@@ -686,27 +692,41 @@ impl Esu {
 
     fn code_page(&mut self, kind: Kind, cx: &mut Cx) -> AnyElement {
         let p = &self.cur().unwrap().code[kind as usize];
-        let secrets = kind == Kind::Secrets;
+        let (secrets, malware) = (kind == Kind::Secrets, kind == Kind::Malware);
         let busy = p.running.is_some();
         let found = match &p.report { Some(Ok(r)) => r.issues.len(), _ => 0 };
         let count = |r: &esu_core::codescan::Report, l| r.issues.iter().filter(|f| f.level == l).count();
         let text = match &p.report {
             _ if busy && secrets => t("Đang tìm khoá và mật khẩu trong các file…").to_string(),
+            _ if busy && malware => t("Đang tìm mã độc… Mỗi ngày một lần cần tải bộ luật mới nên lâu hơn.").to_string(),
             _ if busy => t("Đang quét mã nguồn… Lần đầu cần tải bộ luật nên lâu hơn.").to_string(),
             None => t("Chưa quét dự án này.").into(),
             Some(Err(e)) => tr!("Chưa quét được: {}", crate::i18n::message(e)),
             Some(Ok(r)) if r.issues.is_empty() && secrets => t("Không thấy khoá hay mật khẩu nào trong file của dự án.").into(),
             Some(Ok(r)) if secrets && count(r, Level::Low) == 0 => tr!("{} khoá nằm trong file của dự án.", r.issues.len()),
             Some(Ok(r)) if secrets => tr!("{} khoá, trong đó {} nằm ở file mà git bỏ qua nên chưa bị đưa lên git.", r.issues.len(), count(r, Level::Low)),
+            Some(Ok(r)) if r.issues.is_empty() && malware => tr!("Đã quét {} file, không thấy dấu hiệu nào của mã độc.", r.files),
             Some(Ok(r)) if r.issues.is_empty() => tr!("Đã quét {} file, không thấy lỗi nào theo bộ luật OWASP Top 10.", r.files),
+            Some(Ok(r)) if malware => tr!("{} dấu hiệu trong {} file đã quét: {} nghiêm trọng, {} cao, {} trung bình, {} thấp. Mã lành cũng có khi khớp, hãy xem từng mục.", r.issues.len(), r.files, count(r, Level::Critical), count(r, Level::High), count(r, Level::Medium), count(r, Level::Low)),
             Some(Ok(r)) => tr!("{} mục trong {} file đã quét: {} cao, {} trung bình, {} thấp.", r.issues.len(), r.files, count(r, Level::Critical) + count(r, Level::High), count(r, Level::Medium), count(r, Level::Low)),
         };
         let partial = match &p.report { Some(Ok(r)) if !busy => r.partial, _ => 0 };
+        let notes: Vec<String> = match &p.report { Some(Ok(r)) if !busy => r.notes.iter().take(6).map(|n| crate::i18n::message(n)).collect(), _ => vec![] };
+        let title = match (kind, &p.scope) {
+            (Kind::Secrets, _) => t("Khoá và mật khẩu bị lộ").to_string(),
+            (Kind::Owasp, _) => t("Lỗi trong mã nguồn").into(),
+            (_, Scope::Project) => t("Mã độc trong dự án").into(),
+            (_, Scope::Commit(_, id)) => tr!("Mã độc trong commit {}", &id[..8.min(id.len())]),
+            (_, Scope::Branch(_, name)) => tr!("Mã độc mà nhánh {name} thêm vào"),
+            (_, Scope::Pull(_, n)) => match &p.report { Some(Ok(r)) => tr!("Mã độc mà pull request {} thêm vào", r.change.as_ref().map_or("", |c| &c.name)), _ => tr!("Mã độc mà pull request {} thêm vào", format!("#{n}")) },
+        };
         let detail = match (&p.report, p.pick) { (Some(Ok(r)), Some(i)) => r.issues.get(i).cloned().map(|x| (i, x)), _ => None };
+        let more = if malware { t("Xem bản ghi trên osv.dev") } else { t("Xem giải thích trên semgrep.dev") };
         div().size_full().flex().flex_col()
             .child(div().flex_none().p(px(16.)).flex().items_start().gap(px(8.))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(if secrets { t("Khoá và mật khẩu bị lộ") } else { t("Lỗi trong mã nguồn") })).child(div().text_color(c(MUT)).child(text))
-                    .when(partial > 0, |d| d.child(div().text_size(px(12.)).text_color(c(YEL)).child(tr!("{partial} chỗ Semgrep không đọc trọn được, kết quả có thể thiếu.")))))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_color(c(MUT)).child(text))
+                    .when(partial > 0, |d| d.child(div().text_size(px(12.)).text_color(c(YEL)).child(if malware { tr!("{partial} file quá lớn hoặc không đọc được nên chưa quét.") } else { tr!("{partial} chỗ Semgrep không đọc trọn được, kết quả có thể thiếu.") })))
+                    .children(notes.into_iter().map(|n| div().text_size(px(12.)).text_color(c(YEL)).child(n))))
                 .child(button("owasp-run", if busy { t("Dừng") } else { t("Quét lại") }, false).on_click(cx.listener(move |this, _, w, cx| this.scan_code(kind, w, cx))))
                 .when(found > 0, |d| d.child(button("owasp-ask", t("Nhờ Claude phân tích"), true).on_click(cx.listener(move |this, _, _, cx| this.ask_code(kind, None, cx))))))
             .child(uniform_list("owasp", found, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -716,7 +736,6 @@ impl Esu {
                 range.filter_map(|i| {
                     let f = r.issues.get(i)?;
                     let (name, k) = level(f.level);
-                    let (path, at) = (p.root.join(&f.file), (f.line - 1, f.column - 1));
                     let place = format!("{}:{}", f.file.display(), f.line);
                     Some(div().id(("owasp", i)).role(Role::ListItem).h(px(58.)).w_full().px(px(16.)).flex().items_center().gap(px(12.)).border_b_1().border_color(c(LINE)).cursor_pointer().when(s.pick == Some(i), |d| d.bg(c(SELECT))).hover(|s| s.bg(c(SIDE)))
                         .on_click(cx.listener(move |this, _, _, cx| { if let Some(p) = this.cur_mut() { let s = &mut p.code[kind as usize]; s.pick = if s.pick == Some(i) { None } else { Some(i) } } cx.notify() }))
@@ -724,14 +743,15 @@ impl Esu {
                         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                             .child(div().flex().gap(px(8.)).items_center().min_w_0().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(f.rule.clone())).children(f.owasp.clone().map(|o| faint(o).flex_none())))
                             .child(div().id(("owasp-at", i)).role(Role::Link).aria_label(place.clone()).self_start().max_w_full().truncate().text_size(px(12.)).text_color(c(BLUE)).hover(|s| s.underline()).child(place)
-                                .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.open(&path, Some(at), None, w, cx) }))))
+                                .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.open_issue(kind, i, w, cx) }))))
                         .child(button(("owasp-q", i), t("Hỏi Claude"), false).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.ask_code(kind, Some(i), cx) }))))
                 }).collect()
             })).flex_1())
             .children(detail.map(|(_, f)| div().id("owasp-detail").flex_none().max_h(px(190.)).overflow_y_scroll().p(px(16.)).border_t_1().border_color(c(LINE)).bg(c(SIDE)).flex().flex_col().gap(px(6.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(f.rule)).child(div().text_size(px(13.)).child(f.message))
                 .when(secrets, |d| d.child(div().text_size(px(13.)).child(if f.level == Level::Low { t("File này nằm trong .gitignore. Chỉ cần thu hồi khoá nếu file từng được chia sẻ hoặc đưa lên git trước đây.") } else { t("Nếu là khoá thật, hãy thu hồi và tạo khoá mới. Chỉ xoá khỏi file là chưa đủ khi khoá đã lên git, vì lịch sử vẫn còn giữ.") })))
-                .children(f.link.map(|l| div().id("owasp-more").role(Role::Link).aria_label(t("Xem giải thích trên semgrep.dev")).text_size(px(12.)).text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline()).child(t("Xem giải thích trên semgrep.dev")).on_click(move |_, _, cx| cx.open_url(&l))))))
+                .when(malware && f.level == Level::Critical, |d| d.child(div().text_size(px(13.)).child(t("Gói này nằm trong danh sách gói độc hại. Hãy gỡ nó ngay. Nếu từng cài, hãy coi như mọi khoá trên máy đã lộ và thu hồi chúng."))))
+                .children(f.link.map(|l| div().id("owasp-more").role(Role::Link).aria_label(more).text_size(px(12.)).text_color(c(BLUE)).cursor_pointer().hover(|s| s.underline()).child(more).on_click(move |_, _, cx| cx.open_url(&l))))))
             .into_any_element()
     }
 
@@ -861,7 +881,7 @@ impl Esu {
     fn palette(&self, cx: &mut Cx) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let n = p.shown.len();
-        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::NewFolder | Mode::RenameFile | Mode::Market | Mode::NewAccount | Mode::NewBranch);
+        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::NewFolder | Mode::RenameFile | Mode::Market | Mode::NewAccount | Mode::NewBranch | Mode::ScanPull);
         let list = uniform_list("palette-list", n, cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             let Some(p) = &this.palette else { return vec![] };
             range.filter_map(|i| {
