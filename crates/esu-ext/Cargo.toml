@@ -12,6 +12,7 @@ serde_json.workspace = true
 ed25519-dalek = "3"
 sha2 = "0.11"
 base64 = "0.22"
+getrandom = "0.3"
 ureq = "3.6"
 # Trình thông dịch: nhỏ, không giữ RAM giữa các lần gọi. Extension không cần tốc độ của JIT.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }

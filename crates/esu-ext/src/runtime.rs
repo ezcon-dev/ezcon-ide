@@ -324,6 +324,7 @@ mod tests {
         let root = crate::test_dir("proj");
         std::fs::write(root.join("a.txt"), "nội dung").unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/etc", root.join("ngoai")).unwrap();
         let e = installed(permissions, &wat(calls, body));
         (call(e.get("thu.nghiem").unwrap(), &root, Request { event: "command".into(), command: "a".into(), ..Default::default() }), root)
@@ -334,6 +335,7 @@ mod tests {
         let (r, root) = go(r#"{"write":true}"#, &[
             r#"{"op":"write","path":"moi/b.txt","text":"xong"}"#,
             r#"{"op":"write","path":"../ra-ngoai.txt","text":"x"}"#,
+            #[cfg(unix)]
             r#"{"op":"write","path":"ngoai/x","text":"x"}"#,
             r#"{"op":"write","path":".GIT/hooks/pre-commit","text":"x"}"#,
             r#"{"op":"message","text":"xin chào"}"#,
@@ -353,6 +355,7 @@ mod tests {
         };
         assert_eq!(h.call(json!({"op":"read","path":"a.txt"})).unwrap(), "nội dung");
         assert!(h.call(json!({"op":"read","path":"ngoai/hosts"})).is_err());
+        #[cfg(unix)]
         assert_eq!(h.call(json!({"op":"run","program":"cat","stdin":"abc"})).unwrap()["stdout"], "abc");
         assert!(h.call(json!({"op":"run","program":"ls"})).is_err());
         for u in ["http://x.vn/", "https://y.vn/", "https://x.vn@y.vn/", "https://x.vn:8080/", "https://x.vn.y.vn/", "https://y.vn\\@x.vn/"] {
@@ -442,8 +445,12 @@ mod tests {
         let to = dir.join("engines/esu-sec");
         let o = crate::engine::check(&r, esu_core::security::CVE, "0.1.0").unwrap().unwrap();
         assert!(crate::engine::check(&r, esu_core::security::CVE, "9.1.0").unwrap().is_none());
-        crate::engine::install(&r, esu_core::security::CVE, &o, &to).unwrap();
-        assert_eq!(esu_core::security::CVE.version(&to).unwrap(), "9.1.0");
+        // Engine thử là một script `sh`, Windows không chạy được.
+        #[cfg(unix)]
+        {
+            crate::engine::install(&r, esu_core::security::CVE, &o, &to).unwrap();
+            assert_eq!(esu_core::security::CVE.version(&to).unwrap(), "9.1.0");
+        }
         let mut bad = o.clone();
         bad.protocol = 2;
         assert!(crate::engine::install(&r, esu_core::security::CVE, &bad, &to).is_err());

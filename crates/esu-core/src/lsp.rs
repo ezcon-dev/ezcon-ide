@@ -317,8 +317,9 @@ mod tests {
 
     #[test]
     fn uris_round_trip() {
-        let p = Path::new("/a b/suối nguồn/x#1.rs");
-        assert!(uri(p).starts_with("file:///a%20b/su%E1%BB%91i"));
+        let (p, start) = if cfg!(windows) { (r"C:\a b\suối nguồn\x#1.rs", "file:///C:/a%20b/su%E1%BB%91i") } else { ("/a b/suối nguồn/x#1.rs", "file:///a%20b/su%E1%BB%91i") };
+        let p = Path::new(p);
+        assert!(uri(p).starts_with(start));
         assert_eq!(from_uri(&uri(p)).unwrap(), p);
         assert_eq!(from_uri("http://x"), None);
     }

@@ -77,7 +77,9 @@ pub fn pack(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).last_modified_time(zip::DateTime::default());
     for f in files {
-        z.start_file(f.to_str().context("Tên file không phải UTF-8")?, o)?;
+        let name = f.to_str().context("Tên file không phải UTF-8")?;
+        // Trong gói luôn dùng `/`, nếu không gói đóng trên Windows sẽ bị từ chối khi cài.
+        z.start_file(if cfg!(windows) { name.replace('\\', "/") } else { name.into() }, o)?;
         z.write_all(&std::fs::read(dir.join(&f))?)?;
     }
     let bytes = z.finish()?.into_inner();
@@ -104,11 +106,13 @@ mod tests {
         let m = br#"{"id":"a.b","name":"n","version":"1.0.0","api":1}"#;
         std::fs::write(d.join("extension.json"), m).unwrap();
         std::fs::write(d.join(".env"), "bí mật").unwrap();
+        std::fs::create_dir(d.join("anh")).unwrap();
+        std::fs::write(d.join("anh/a.svg"), "x").unwrap();
         let (_, a) = pack(&d).unwrap();
         assert_eq!(a, pack(&d).unwrap().1);
         let out = d.join("out");
         assert_eq!(unpack(&a, &out).unwrap().id, "a.b");
-        assert!(out.join("extension.json").exists() && !out.join(".env").exists());
+        assert!(out.join("extension.json").exists() && out.join("anh/a.svg").exists() && !out.join(".env").exists());
         for (i, bad) in ["../x", "/etc/x", "a/../../x"].into_iter().enumerate() {
             assert!(unpack(&zip(&[("extension.json", m), (bad, b"1")]), &d.join(format!("bad{i}"))).is_err(), "{bad}");
         }

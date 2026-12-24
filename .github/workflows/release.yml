@@ -22,7 +22,7 @@ jobs:
         # Số bản dựng lấy theo số commit.
         with: { fetch-depth: 0, persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo test --locked --release -p esu-core -p esu-ext
+      - run: cargo test --locked --release --no-fail-fast -p esu-core -p esu-ext
       # Sau bước này không tải thêm mã nào để biên dịch cùng với khoá trên đĩa.
       - run: cargo fetch --locked && cargo fetch --locked --manifest-path engines/esu-sec/Cargo.toml
       - name: Nạp khoá ký
@@ -85,7 +85,7 @@ jobs:
         run: |
           $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
           $fxc.DirectoryName >> $env:GITHUB_PATH
-      - run: cargo test --locked --release -p esu-core -p esu-ext
+      - run: cargo test --locked --release --no-fail-fast -p esu-core -p esu-ext
         shell: bash
       - run: sh scripts/release-windows.sh
         shell: bash
@@ -108,7 +108,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends
           clang cmake pkg-config unzip xz-utils libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
           libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan-dev libzstd-dev libglib2.0-dev
-      - run: cargo test --locked --release -p esu-core -p esu-ext
+      - run: cargo test --locked --release --no-fail-fast -p esu-core -p esu-ext
       - run: sh scripts/release-linux.sh
       - run: target/*-linux-gnu/release/esu --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

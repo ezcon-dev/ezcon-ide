@@ -235,8 +235,10 @@ mod tests {
             std::fs::write(d.join(p).join("a.txt"), "xin chào\nmật khẩu").unwrap();
         }
         std::fs::write(d.join("mo/.env"), "KEY=xin chào").unwrap();
-        std::os::unix::fs::symlink(d.join("kin/a.txt"), d.join("mo/ra.txt")).unwrap();
-        std::os::unix::fs::symlink(d.join("mo/.env"), d.join("mo/env.txt")).unwrap();
+        #[cfg(unix)]
+        for (from, to) in [("kin/a.txt", "mo/ra.txt"), ("mo/.env", "mo/env.txt")] {
+            std::os::unix::fs::symlink(d.join(from), d.join(to)).unwrap();
+        }
         let store = Store::open(d.join("state")).unwrap();
         let p = |n: &str, shared| -> ProjectState { serde_json::from_value(json!({"root": d.join(n), "profile": null, "shared": shared})).unwrap() };
         store.save(&AppState { projects: vec![p("mo", true), p("kin", false)], ..Default::default() }).unwrap();

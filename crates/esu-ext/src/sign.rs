@@ -21,9 +21,8 @@ pub const ENGINE: &str = "esu-engine-v1";
 
 /// Khoá riêng 32 byte, mã base64.
 pub fn new_key() -> Result<String> {
-    use std::io::Read;
     let mut b = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("Hệ điều hành không cấp được số ngẫu nhiên: {e}"))?;
     Ok(STANDARD.encode(b))
 }
 
