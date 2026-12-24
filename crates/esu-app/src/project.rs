@@ -5,6 +5,7 @@ use crate::reader::Reader;
 use crate::term_view::TermView;
 use esu_core::account::Profile;
 use esu_core::governor::State;
+use esu_core::sessions::Live;
 use esu_core::store::{ProjectState, View};
 use esu_core::symbols::Index;
 use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
@@ -245,6 +246,28 @@ pub struct Debugging {
     pub output: String,
 }
 
+/// Điều thanh dự án cần báo, việc gấp trước.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pulse {
+    /// Claude đang chờ trả lời.
+    Waiting,
+    Working,
+    /// Có thay đổi mà người dùng chưa xem.
+    News,
+    Still,
+}
+
+/// Chia các phiên Claude chạy ngoài IDE về dự án chứa thư mục của chúng, dự án nằm sâu nhất thắng.
+/// `projects`: thư mục và các phiên do chính IDE chạy, vốn đã biết trạng thái.
+pub fn outside(projects: &[(PathBuf, Vec<String>)], live: &[Live]) -> Vec<Option<bool>> {
+    let mut out = vec![None; projects.len()];
+    for l in live.iter().filter(|l| !projects.iter().any(|p| p.1.contains(&l.session))) {
+        let at = projects.iter().enumerate().filter(|(_, p)| l.cwd.starts_with(&p.0)).max_by_key(|(_, p)| p.0.components().count());
+        if let Some((i, _)) = at { out[i] = Some(out[i] == Some(true) || l.waiting) }
+    }
+    out
+}
+
 pub struct Project {
     pub id: u64,
     pub root: PathBuf,
@@ -296,6 +319,11 @@ pub struct Project {
     pub debug: Option<Debugging>,
     /// Bộ nhớ theo nhóm: language server, Claude, còn lại.
     pub ram: [u64; 3],
+    /// Claude đang chạy dự án này ở cửa sổ khác, ví dụ VS Code: `true` là đang chờ trả lời.
+    pub outside: Option<bool>,
+    /// Có thay đổi từ lúc người dùng rời dự án, và dấu vân tay để nhận ra.
+    pub news: bool,
+    pub print: Option<u64>,
     pub saved: ProjectState,
 }
 
@@ -342,6 +370,9 @@ impl Project {
             breakpoints: BTreeMap::new(),
             debug: None,
             ram: [0; 3],
+            outside: None,
+            news: false,
+            print: None,
             saved,
         }
     }
@@ -451,6 +482,13 @@ impl Project {
         self.chats().any(Chat::working) || self.debug.is_some() || self.scanning || self.code.iter().any(|s| s.running.is_some()) || self.terms.iter().any(|t| !t.1.read(cx).exited && t.1.read(cx).term.busy())
     }
 
+    pub fn pulse(&self) -> Pulse {
+        if self.outside == Some(true) || self.chats().any(Chat::waiting) { Pulse::Waiting }
+        else if self.outside.is_some() || self.chats().any(Chat::working) { Pulse::Working }
+        else if self.news || self.chats().any(|c| c.unread) { Pulse::News }
+        else { Pulse::Still }
+    }
+
     pub fn rel<'a>(&self, p: &'a Path) -> &'a Path {
         p.strip_prefix(&self.root).unwrap_or(p)
     }
@@ -463,7 +501,7 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
-    use super::Project;
+    use super::{Live, Project, Pulse, outside};
 
     #[test]
     fn chat_tabs_keep_order() {
@@ -475,5 +513,27 @@ mod tests {
             assert_eq!((row(&p).as_str(), p.chat.session.as_deref()), ("abc", Some(s)));
         }
         assert_eq!(p.chats_mut().count(), 3);
+    }
+
+    #[test]
+    fn rail_shows_the_most_urgent() {
+        let mut p = Project::new(1, serde_json::from_value(serde_json::json!({"root": "/x", "profile": null})).unwrap());
+        assert_eq!(p.pulse(), Pulse::Still);
+        p.news = true;
+        assert_eq!(p.pulse(), Pulse::News);
+        p.chat.busy = true;
+        assert_eq!(p.pulse(), Pulse::Working);
+        p.outside = Some(true);
+        assert_eq!(p.pulse(), Pulse::Waiting);
+        (p.outside, p.chat.busy, p.news, p.chat.unread) = (None, false, false, true);
+        assert_eq!(p.pulse(), Pulse::News);
+    }
+
+    #[test]
+    fn outside_sessions_find_their_project() {
+        let live = |s: &str, cwd: &str, waiting| Live { session: s.into(), cwd: cwd.into(), waiting };
+        let all = [("/a".into(), vec!["mine".to_string()]), ("/a/b".into(), vec![]), ("/ab".into(), vec![]), ("/c".into(), vec![])];
+        let got = outside(&all, &[live("mine", "/a", false), live("1", "/a/b/src", false), live("2", "/ab", true), live("3", "/ab", false), live("4", "/other", false)]);
+        assert_eq!(got, [None, Some(false), Some(true), None]);
     }
 }

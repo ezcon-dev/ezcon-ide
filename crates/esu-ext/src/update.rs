@@ -17,7 +17,7 @@ const MAX: u64 = 600 << 20;
 /// Nằm cạnh bản đang cài: đổi tên chỉ tức thì khi cùng một ổ đĩa.
 const STAGE: &str = ".esu-update";
 
-/// Khoá công khai ứng với UPDATE_KEY trên GitHub, do scripts/update-key.sh ghi. Trống là chưa có khoá.
+/// Khoá công khai do scripts/update-key.sh ghi; khoá riêng chỉ nằm trên máy phát hành. Trống là chưa có khoá.
 fn public_key() -> &'static str {
     option_env!("ESU_UPDATE_KEY").unwrap_or(include_str!("../../../assets/update.pub")).trim()
 }
@@ -287,6 +287,16 @@ fn reopen(c: &mut std::process::Command) -> Result<()> {
     sh.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop).context("Không hẹn được việc mở lại Esu IDE")
 }
 
+/// Ký SHA256SUMS lúc phát hành. Từ chối khoá không ứng với khoá nằm trong app: chữ ký đó máy nào cũng sẽ bỏ.
+pub fn sign_sums(sums: &[u8], key: &str) -> Result<String> {
+    sign_for(sums, key, public_key())
+}
+
+fn sign_for(sums: &[u8], key: &str, public: &str) -> Result<String> {
+    ensure!(sign::public(key)? == public, "Khoá này không ứng với assets/update.pub");
+    sign::sign(key, sign::UPDATE, &[&sign::sha256(sums)])
+}
+
 /// Dọn bản cũ còn lại sau lần cập nhật trước. Gọi ở luồng nền lúc mở app.
 pub fn clean(cache: &Path) {
     let _ = std::fs::remove_dir_all(cache);
@@ -317,7 +327,8 @@ mod tests {
         let (key, other) = (sign::new_key().unwrap(), sign::new_key().unwrap());
         let way = Way::Folder { dir: "/x".into() };
         let sums = format!("{A}  Esu-IDE-0.3.0{}\n", suffix(&way)).into_bytes();
-        let sig = |k: &str| sign::sign(k, sign::UPDATE, &[&sign::sha256(&sums)]).unwrap().into_bytes();
+        let sig = |k: &str| sign_for(&sums, k, &sign::public(k).unwrap()).unwrap().into_bytes();
+        assert!(sign_for(&sums, &other, &sign::public(&key).unwrap()).is_err());
         let at = |s: Option<Vec<u8>>| {
             let mut f = HashMap::from([("/latest/download/SHA256SUMS".to_string(), sums.clone())]);
             f.extend(s.map(|s| ("/latest/download/SHA256SUMS.sig".to_string(), s)));

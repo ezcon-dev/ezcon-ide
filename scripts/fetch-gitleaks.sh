@@ -25,7 +25,7 @@ get() { # hệ, máy, thư mục nhận
   mkdir -p "$3"
   curl -fsSL --retry 3 --proto '=https' -o "$3/g.$ext" "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_$n.$ext"
   [ "$(sum "$3/g.$ext")" = "$sha" ] || { echo "Gói Gitleaks sai mã băm" >&2; exit 1; }
-  if [ $ext = zip ]; then unzip -q "$3/g.zip" -d "$3"; else tar xzf "$3/g.tar.gz" -C "$3" gitleaks LICENSE; fi
+  if [ $ext = zip ]; then sh scripts/unzip.sh "$3/g.zip" "$3"; else tar xzf "$3/g.tar.gz" -C "$3" gitleaks LICENSE; fi
 }
 rm -rf $out; mkdir -p $out
 if [ "$arch" = universal ]; then

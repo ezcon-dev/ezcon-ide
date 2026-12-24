@@ -553,7 +553,7 @@ impl Esu {
         self.background(id, cx, move || {
             let mut all = sessions::list(&a, &root, 200);
             all.sort_by_key(|s| !marks.contains(&s.id));
-            (all, sessions::live(&a))
+            (all, sessions::live(&a).into_iter().map(|l| (l.session, l.waiting)).collect())
         }, move |this, ix, (all, live), _| {
             if ix == this.active && let Some(m) = &mut this.past { (m.all, m.live) = (Some(all), live) }
         });

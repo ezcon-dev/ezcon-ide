@@ -22,7 +22,7 @@ whl="${SEMGREP_WHL:-$tmp/s.whl}"
 [ -f "$whl" ] || curl -fsSL --retry 3 --proto '=https' -o "$whl" "https://files.pythonhosted.org/packages/$dir/semgrep-$version-cp310.cp311.cp312.cp313.cp314.cp315.py310.py311.py312.py313.py314.py315-none-$tag.whl"
 got=$(if command -v sha256sum >/dev/null; then sha256sum "$whl"; else shasum -a 256 "$whl"; fi | cut -d' ' -f1)
 [ "$got" = "$sha" ] || { echo "Gói Semgrep sai mã băm" >&2; exit 1; }
-unzip -q "$whl" 'semgrep-*/purelib/semgrep/bin/*' -d "$tmp/x"
+sh scripts/unzip.sh "$whl" "$tmp/x"
 rm -rf $out; mkdir -p $out
 bin=$(echo "$tmp"/x/semgrep-*.data/purelib/semgrep/bin)
 # Tên osemgrep bật chế độ dòng lệnh đầy đủ của phần lõi.

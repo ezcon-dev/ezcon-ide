@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
 
 pub const BG: u32 = 0x17191c;
 pub const SIDE: u32 = 0x1d2024;
@@ -113,6 +114,31 @@ pub fn theme(cx: &mut App) {
 
 pub fn icon(name: IconName, size: f32, colour: u32) -> Icon {
     Icon::from(name).size(px(size)).text_color(c(colour))
+}
+
+/// Hoạt ảnh lặp do card đồ hoạ tự di chuyển, không dựng lại giao diện ở mỗi khung hình.
+fn moving(size: f32, colour: u32, shape: &str, motion: TimedTransformation) -> Svg {
+    let image = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{shape}</svg>"#);
+    svg().data(image.as_bytes()).size(px(size)).flex_none().text_color(c(colour)).with_timed_transformation(motion.with_max_fps(30.))
+}
+
+/// Viền lan ra rồi mờ dần quanh ô 40 px.
+pub fn ripple(colour: u32, period: u64) -> Svg {
+    moving(40., colour, r#"<rect x="1" y="1" width="38" height="38" rx="8" fill="none" stroke="black" stroke-width="2"/>"#,
+        TimedTransformation::new(Duration::from_millis(period)).from(Transformation::alpha(0.9)).to(Transformation::scale(size(1.3, 1.3)).with_alpha(0.)))
+}
+
+/// Ba chấm nhấp nhô như sóng: mỗi chấm đi một vòng tròn nhỏ, lệch pha nhau.
+pub fn wave(colour: u32) -> Div {
+    div().w(px(30.)).h(px(13.)).rounded_full().bg(c(DEEP)).flex().items_center().justify_center().children([0.66, 0.33, 0.].map(|at| {
+        moving(9., colour, r#"<circle cx="4.5" cy="2.3" r="2.1" fill="black"/>"#, TimedTransformation::rotation(Duration::from_millis(1100), Transformation::rotate(percentage(at))))
+    }))
+}
+
+/// Một chấm nhún lên xuống.
+pub fn bob(colour: u32) -> Svg {
+    moving(10., colour, r#"<circle cx="5" cy="5" r="5" fill="black"/>"#,
+        TimedTransformation::new(Duration::from_millis(1000)).from(Transformation::translate(point(px(0.), px(1.)))).to(Transformation::translate(point(px(0.), px(-4.)))).alternate().with_easing(Easing::EaseInOut))
 }
 
 pub fn dot(colour: u32) -> Div {

@@ -930,5 +930,8 @@
  "Đây là thư mục: {}": "This is a folder: {}",
  "Đã nén": "Compressed",
  "Định dạng này chưa đọc được": "This format cannot be read yet",
- "Ảnh từ mạng không được tải.": "Images from the network are not loaded."
+ "Ảnh từ mạng không được tải.": "Images from the network are not loaded.",
+ "Khoá này không ứng với assets/update.pub": "This key does not match assets/update.pub",
+ "Claude đang chờ bạn": "Claude is waiting for you",
+ "Có thay đổi mới": "New changes"
 }
