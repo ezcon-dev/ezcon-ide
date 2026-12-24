@@ -18,7 +18,7 @@ Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron, không we
 - **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
 - **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho.
 - **Terminal, task và debug** qua Debug Adapter Protocol.
-- **Kiểm tra bảo mật.** Lỗ hổng đã biết trong thư viện (đối chiếu ngay trên máy), quét mã theo OWASP Top 10 bằng Semgrep, tìm khoá bị lộ bằng Gitleaks.
+- **Kiểm tra bảo mật.** Lỗ hổng đã biết trong thư viện (đối chiếu ngay trên máy), quét mã theo OWASP Top 10 bằng Semgrep, tìm khoá bị lộ bằng Gitleaks, tìm mã độc trong dự án, commit, nhánh hoặc pull request bằng YARA-X.
 - **Extension** chạy bằng WebAssembly trong sandbox và phải xin từng quyền. Không dùng được extension của VS Code.
 - **Giao diện tiếng Việt và tiếng Anh.** Thêm ngôn ngữ khác bằng extension.
 
@@ -64,6 +64,8 @@ Không thu thập số liệu, không cần tài khoản Esu IDE. App kết nố
 | Trang phát hành của dự án này trên GitHub | Lúc mở app và mỗi 6 giờ, để hỏi bản mới. Chỉ bản đóng gói | Cài đặt |
 | OSV, CVE List, CISA KEV, FIRST EPSS | Vài giờ một lần, để tải dữ liệu lỗ hổng. Không gửi tên thư viện của bạn | Cài đặt |
 | semgrep.dev | Lần đầu quét OWASP, để tải bộ luật | Không chạy quét |
+| GitHub (DataDog/guarddog) | Khi tìm mã độc, mỗi ngày tối đa một lần, để tải bộ luật | Không chạy quét |
+| Remote Git của dự án | Khi quét pull request, để tải nó về | Không quét pull request |
 | Marketplace extension | Chỉ những nơi bạn tự thêm | Bỏ marketplace |
 
 Claude Code, language server, Git và extension tự mở kết nối của chúng.
@@ -76,6 +78,6 @@ Tài liệu: [viết extension](docs/EXTENSIONS.md), [API marketplace](docs/MARK
 
 ## Giấy phép
 
-[Apache License 2.0](LICENSE). Gói phát hành còn chứa Semgrep, Gitleaks và các phần khác theo [giấy phép riêng](third-party/NOTICE.md).
+[Apache License 2.0](LICENSE). Gói phát hành còn chứa Semgrep, Gitleaks, YARA-X và các phần khác theo [giấy phép riêng](third-party/NOTICE.md).
 
 Esu IDE là dự án độc lập, không do Anthropic, Semgrep, Gitleaks hay Microsoft làm ra hoặc bảo trợ. Claude là nhãn hiệu của Anthropic.

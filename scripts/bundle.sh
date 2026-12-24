@@ -22,6 +22,7 @@ done
 # Semgrep chỉ có bản Apple Silicon; máy Intel dùng được mọi thứ trừ quét OWASP bằng bản đi kèm.
 sh scripts/fetch-semgrep.sh macos arm64
 sh scripts/fetch-gitleaks.sh macos $arch
+sh scripts/fetch-yara.sh macos $arch
 app="target/Esu IDE.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$app"
@@ -32,7 +33,7 @@ strip -x "$app/Contents/MacOS/esu" "$app/Contents/MacOS/esu-sec"
 # Resources, không phải MacOS: codesign coi mọi file trong MacOS là mã phải ký.
 cp LICENSE NOTICE third-party/NOTICE.md assets/AppIcon.icns "$app/Contents/Resources/"
 python3 scripts/licenses.py "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
-cp -R target/gitleaks target/semgrep "$app/Contents/Resources/"
+cp -R target/gitleaks target/semgrep target/yara-x "$app/Contents/Resources/"
 cp scripts/gitleaks.toml "$app/Contents/Resources/gitleaks/"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,7 +59,7 @@ set -- --force --sign "$sign"
 [ -z "${KEYCHAIN:-}" ] || set -- "$@" --keychain "$KEYCHAIN"
 res="$app/Contents/Resources"
 codesign "$@" "$res"/semgrep/libs/*.dylib "$app/Contents/MacOS/esu-sec"
-# Hai công cụ này biên dịch biểu thức tìm kiếm ra mã máy lúc chạy; hardened runtime cấm việc đó nếu không khai.
+# Ba công cụ này biên dịch biểu thức tìm kiếm ra mã máy lúc chạy; hardened runtime cấm việc đó nếu không khai.
 # Bản ký tạm không có mã nhóm nên còn phải cho Semgrep nạp thư viện của chính nó.
 ent=$(mktemp -d)
 allow() {
@@ -67,14 +68,16 @@ allow() {
 }
 allow "$ent/gitleaks" allow-unsigned-executable-memory
 if [ "$sign" = - ]; then allow "$ent/semgrep" allow-jit disable-library-validation; else allow "$ent/semgrep" allow-jit; fi
-codesign "$@" --entitlements "$ent/gitleaks" "$res/gitleaks/gitleaks"
+codesign "$@" --entitlements "$ent/gitleaks" "$res/gitleaks/gitleaks" "$res/yara-x/yr"
 codesign "$@" --entitlements "$ent/semgrep" "$res/semgrep/osemgrep"
 codesign "$@" --entitlements assets/macos.entitlements "$app"
 codesign --verify --deep --strict "$app"
-# Chạy thật hai công cụ sau khi ký: chữ ký hợp lệ chưa chắc chúng còn chạy được.
+# Chạy thật các công cụ sau khi ký: chữ ký hợp lệ chưa chắc chúng còn chạy được.
 printf 'import subprocess\nsubprocess.call(x, shell=True)\n' > "$ent/a.py"
 printf 'rules:\n- {id: r, languages: [python], severity: ERROR, message: m, pattern-regex: "call(?=.)"}\n' > "$ent/r.yml"
 "$res/gitleaks/gitleaks" dir "$ent" -c "$res/gitleaks/gitleaks.toml" --no-banner --log-level error || { echo "Gitleaks không chạy được sau khi ký" >&2; exit 1; }
+echo 'rule r { strings: $a = /shell=\w+/ condition: $a }' > "$ent/r.yar"
+"$res/yara-x/yr" scan "$ent/r.yar" "$ent/a.py" 2>/dev/null | grep -q "^r " || { echo "YARA-X không chạy được sau khi ký" >&2; exit 1; }
 if [ "$(uname -m)" = arm64 ]; then
   "$res/semgrep/osemgrep" scan --experimental --metrics=off --disable-version-check --json --config "$ent/r.yml" "$ent/a.py" 2>/dev/null | grep -q '"check_id"' || { echo "Semgrep không chạy được sau khi ký" >&2; exit 1; }
 fi

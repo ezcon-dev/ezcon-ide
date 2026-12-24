@@ -17,6 +17,7 @@ Ngày lập: 2026-12-23. Trạng thái: bản chạy được đầu tiên, xem 
 | CVE: OSV, CVE List, KEV, EPSS; tự cập nhật theo giờ, quét lại và báo lỗ hổng mới | Chạy được |
 | Quét mã nguồn theo OWASP Top 10 | Chạy được, kết quả ở trang riêng, bấm để mở đúng dòng. Semgrep đi kèm app (chip Apple), bộ luật tải từ semgrep.dev ở lần quét đầu |
 | Tìm khoá bị lộ | Chạy được, kết quả ở trang riêng. Gitleaks đi kèm app |
+| Tìm mã độc | Chạy được cho cả dự án, một commit, một nhánh hoặc pull request. YARA-X đi kèm app, luật GuardDog tải mỗi ngày, gói độc hại lấy từ mã `MAL-` của OSV |
 | Cập nhật engine CVE độc lập với IDE, qua marketplace | Chạy được với marketplace thử trên máy |
 | Tổng quan, tiến trình và RAM, ngủ và thức | Chạy được |
 | Gõ tiếng Việt bằng bộ gõ (Telex, VNI) | Đã viết, chưa thử bằng tay |

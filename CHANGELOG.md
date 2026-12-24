@@ -6,6 +6,7 @@ Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver
 
 ### Added
 
+- Malware search. It checks source code with YARA rules (GuardDog's, refreshed daily, plus rules for things that run by themselves when you open a folder, install a package or start CI) and dependencies against the OpenSSF list of malicious packages. It can scan the whole project, one commit, a branch, or a pull request, which is read without being checked out.
 - When you change the Claude account of a project, Esu IDE offers to copy or move Claude's memories about that project to the new account. Nothing in the new account is overwritten.
 - `/fork [task]` gives a task to a copy of the conversation in another tab while you stay where you are, and `/branch [name]` copies the conversation and switches to the copy.
 
