@@ -98,6 +98,8 @@ pub fn theme(cx: &mut App) {
         (k.primary, k.primary_foreground) = (c(ACC), c(0x1d0f08));
         (k.title_bar, k.title_bar_border) = (c(DEEP), c(LINE));
         (k.list_active, k.list_hover) = (c(SELECT), c(HOVER));
+        (k.table, k.table_even, k.table_head, k.table_head_foreground) = (c(BG), c(INK).opacity(0.03), c(SIDE), c(MUT));
+        (k.table_row_border, k.table_hover, k.table_active, k.table_active_border) = (c(LINE), c(HOVER), c(SELECT), c(ACC));
         (k.accent, k.accent_foreground) = (c(SELECT), c(INK));
         (k.caret, k.ring, k.link) = (c(ACC), c(ACC), c(BLUE));
         k.selection = c(BLUE).opacity(0.28);

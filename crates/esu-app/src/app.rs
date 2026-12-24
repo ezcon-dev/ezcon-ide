@@ -4,16 +4,18 @@ use crate::ext::Market;
 use crate::i18n::{t, tr};
 use crate::language::{Assist, Doc};
 use crate::project::*;
+use crate::reader::Reader;
 use crate::term_view::TermView;
 use crate::ui;
 use esu_core::account::{self, Profile};
 use esu_core::desktop::Link;
 use esu_core::governor::{self, Action as Reclaim, Load, Policy, State};
 use esu_core::search::{self, Query};
-use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState};
+use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState, View};
 use esu_core::term::{self, Terminal};
 use esu_core::touch::{self, Touch};
 use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, tasks};
+use esu_doc::Kind;
 use esu_ext::install::Extensions;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, RopeExt as _, TextareaState};
 use gpui_kit::*;
@@ -72,6 +74,9 @@ fn image_format(path: &Path) -> Option<ImageFormat> {
         "gif" => ImageFormat::Gif,
         "webp" => ImageFormat::Webp,
         "bmp" => ImageFormat::Bmp,
+        "ico" => ImageFormat::Ico,
+        "tif" | "tiff" => ImageFormat::Tiff,
+        "ppm" | "pgm" | "pbm" | "pnm" => ImageFormat::Pnm,
         _ => return None,
     })
 }
@@ -89,7 +94,7 @@ pub enum Cmd {
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
     CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
-    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode,
+    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside,
 }
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -101,7 +106,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 69] = [
+pub const COMMANDS: [(Cmd, &str, &str); 71] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -128,6 +133,8 @@ pub const COMMANDS: [(Cmd, &str, &str); 69] = [
     (Cmd::Security, "Xem: Bảo mật", ""),
     (Cmd::Processes, "Xem: Tiến trình và RAM", ""),
     (Cmd::Overview, "Xem: Tổng quan mọi dự án", ""),
+    (Cmd::Read, "Xem: Đọc tài liệu / mã nguồn", "cmd-shift-v"),
+    (Cmd::ReadBeside, "Xem: Bản đọc bên cạnh mã nguồn", ""),
     (Cmd::Settings, "Cài đặt", "cmd-,"),
     (Cmd::ToggleSide, "Xem: Ẩn/hiện thanh bên", "cmd-b"),
     (Cmd::TogglePanel, "Xem: Ẩn/hiện bảng dưới", "cmd-j"),
@@ -325,6 +332,8 @@ pub struct Esu {
     pub include_file: bool,
     pub language: String,
     pub theme: String,
+    /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
+    pub source_first: bool,
     pub cve: CveSettings,
     /// Chưa cập nhật lại trước lúc này.
     pub cve_retry: i64,
@@ -508,6 +517,7 @@ impl Esu {
             include_file: true,
             language: saved.language,
             theme: saved.theme,
+            source_first: saved.source_first,
             cve: saved.cve,
             cve_retry: 0,
             new_cves: 0,
@@ -662,6 +672,7 @@ impl Esu {
             for t in &saved.tabs {
                 let draft = t.draft.as_ref().and_then(|d| self.store.load_draft(d));
                 self.open(&t.path, None, draft, window, cx);
+                self.set_view(&t.path, t.view, cx);
                 if let Some(f) = self.projects[ix].find(&t.path) {
                     f.editor.clone().update(cx, |e, cx| {
                         let at = t.cursor.min(e.text().len());
@@ -695,13 +706,14 @@ impl Esu {
         let mut tabs = vec![];
         let mut active = 0;
         for (i, t) in p.tabs.iter().enumerate() {
-            let Tab::File(f) = t else { continue };
-            if i <= p.tab {
+            if i <= p.tab && matches!(t, Tab::File(_) | Tab::Doc(_)) {
                 active = tabs.len();
             }
+            if let Tab::Doc(d) = t { tabs.push(TabState { path: d.path.clone(), ..TabState::default() }) }
+            let Tab::File(f) = t else { continue };
             let e = f.editor.read(cx);
             let draft = f.dirty.then(|| self.store.save_draft(&f.path, &e.value()).ok()).flatten();
-            tabs.push(TabState { path: f.path.clone(), cursor: e.cursor(), scroll: e.scroll_offset().y.into(), draft });
+            tabs.push(TabState { path: f.path.clone(), cursor: e.cursor(), scroll: e.scroll_offset().y.into(), draft, view: f.view });
         }
         ProjectState {
             root: p.root.clone(), profile: p.profile.clone(), state: State::Asleep, tabs, active_tab: active,
@@ -713,7 +725,7 @@ impl Esu {
     /// `false` khi còn thứ chưa ghi được ra đĩa.
     pub fn persist(&mut self, cx: &mut Context<Self>) -> bool {
         let projects: Vec<_> = (0..self.projects.len()).map(|i| self.snapshot(i, cx)).collect();
-        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
+        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), source_first: self.source_first, cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
         let kept = !(0..self.projects.len()).any(|i| self.loses(i, &s.projects[i]));
         if let Err(e) = self.store.save(&s) {
             self.say(tr!("Không lưu được trạng thái: {e}"), true, cx);
@@ -794,6 +806,10 @@ impl Esu {
     pub fn open(&mut self, path: &Path, at: Option<(u32, u32)>, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.active;
         let Some(p) = self.projects.get_mut(ix) else { return };
+        let kind = Kind::of(path);
+        if draft.is_none() && let Some(kind) = kind.filter(|k| !k.source()) {
+            return self.open_doc(path, kind, window, cx);
+        }
         if draft.is_none() && let Some(format) = image_format(path) {
             return self.open_image(path, format, window, cx);
         }
@@ -809,6 +825,8 @@ impl Esu {
             };
             let language = if loaded.plain { "text" } else { files::language(path) };
             let dirty = draft.as_ref().is_some_and(|d| *d != loaded.text);
+            // Tới một dòng cụ thể, hoặc còn phần sửa dở, thì cần thấy mã nguồn.
+            let read = at.is_none() && draft.is_none() && !self.source_first && kind.is_some_and(Kind::reads_first);
             let text = draft.unwrap_or(loaded.text);
             let editor = cx.new(|cx| EditorState::new(window, cx).language(paint(language)).soft_wrap(false).default_value(text));
             let target = path.to_path_buf();
@@ -821,15 +839,17 @@ impl Esu {
             let lines = editor.read(cx).text().lines_len();
             let p = &mut self.projects[ix];
             p.tabs.push(Tab::File(Box::new(FileTab {
-                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, served: false, doc: None, sync: None, marks, touched: None,
+                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, served: false, doc: None, sync: None, marks, touched: None, view: View::Source, reader: None,
                 _events: events,
             })));
             p.tab = p.tabs.len() - 1;
+            if read { self.set_view(path, View::Read, cx) }
             self.attach(ix, path, cx);
             self.mark(ix, path, cx);
             self.recheck(ix, Some(path.into()), cx);
             self.ext_event("open", path, window, cx);
         }
+        if at.is_some() { self.show_source(path) }
         if let (Some((l, c)), Some(f)) = (at, self.projects[ix].file()) {
             f.editor.clone().update(cx, |e, cx| {
                 e.set_cursor_position(lsp_types::Position::new(l, c), window, cx);
@@ -837,6 +857,54 @@ impl Esu {
         }
         self.focus_tab(window, cx);
         cx.notify();
+    }
+
+    /// Mở tài liệu chỉ để đọc. Khung đọc tự nạp khi được vẽ lần đầu.
+    fn open_doc(&mut self, path: &Path, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let seen = files::modified(path);
+        if seen.is_none() { return self.say(tr!("File không còn: {}", path.display()), true, cx) }
+        let esu = cx.weak_entity();
+        let Some(p) = self.cur_mut() else { return };
+        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Doc(d) if d.path == path)).unwrap_or_else(|| {
+            let reader = cx.new(|cx| Reader::new(esu, path.into(), kind, None, cx));
+            p.tabs.push(Tab::Doc(DocTab { path: path.into(), reader, seen }));
+            p.tabs.len() - 1
+        });
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    /// Đổi cách xem một file có bản đọc.
+    pub(crate) fn set_view(&mut self, path: &Path, view: View, cx: &mut Context<Self>) {
+        let (Some(kind), esu) = (Kind::of(path).filter(|k| k.source()), cx.weak_entity()) else { return };
+        let Some(f) = self.cur_mut().and_then(|p| p.find(path)) else { return };
+        f.view = view;
+        if view != View::Source && f.reader.is_none() {
+            let editor = f.editor.clone();
+            f.reader = Some(cx.new(|cx| Reader::new(esu, path.into(), kind, Some(editor), cx)));
+        }
+        cx.notify();
+    }
+
+    /// Việc sắp làm cần thấy mã nguồn, vd. nhảy tới một dòng.
+    pub(crate) fn show_source(&mut self, path: &Path) {
+        if let Some(f) = self.cur_mut().and_then(|p| p.find(path)).filter(|f| f.view == View::Read) { f.view = View::Source }
+    }
+
+    /// Mở đích của một liên kết trong tài liệu.
+    pub(crate) fn follow(&mut self, path: &Path, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Gọn `a/../b`, để không mở hai tab cho cùng một file.
+        let Ok(path) = path.canonicalize() else { return self.say(tr!("File không còn: {}", path.display()), true, cx) };
+        #[cfg(windows)]
+        let path = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(path);
+        if path.is_dir() { return self.say(tr!("Đây là thư mục: {}", path.display()), false, cx) }
+        // Gốc dự án có thể đi qua symlink; giữ đường dẫn theo gốc đang mở.
+        let path = self.cur().and_then(|p| Some(p.root.join(path.strip_prefix(p.root.canonicalize().ok()?).ok()?))).unwrap_or(path);
+        let line = anchor.strip_prefix('L').and_then(|l| l.split('-').next()?.parse::<u32>().ok()).map(|l| (l.max(1) - 1, 0));
+        self.open(&path, line, None, window, cx);
+        if line.is_none() && !anchor.is_empty() && let Some(r) = self.cur().and_then(|p| p.tabs.get(p.tab)).and_then(Tab::reading).cloned() {
+            r.update(cx, |r, cx| r.go(anchor.into(), cx));
+        }
     }
 
     /// Mở ảnh trong tab. Ảnh hay được ghi đè (vd. ảnh chụp thử), nên lần nào cũng đọc lại từ đĩa.
@@ -877,6 +945,7 @@ impl Esu {
         // Tab đang mở có thể còn bản trước khi Claude sửa.
         self.check_disk(self.active, window, cx);
         self.open(&path, None, None, window, cx);
+        self.show_source(&path);
         let ix = self.active;
         let Some(f) = self.projects[ix].find(&path) else { return };
         let editor = f.editor.clone();
@@ -896,6 +965,10 @@ impl Esu {
     pub fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             return;
+        }
+        // Đang đọc thì phím không được rơi vào editor đang ẩn.
+        if let Some(r) = self.cur().and_then(|p| p.tabs.get(p.tab)).and_then(Tab::reading) {
+            return window.focus(&r.read(cx).focus.clone(), cx);
         }
         match self.cur().and_then(Project::file).map(|f| f.editor.clone()) {
             Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
@@ -1810,6 +1883,10 @@ impl Esu {
     pub(crate) fn check_disk(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut moved = vec![];
         for t in &mut self.projects[ix].tabs {
+            if let Tab::Doc(d) = t {
+                let m = files::modified(&d.path);
+                if m.is_some() && m != d.seen { d.seen = m; d.reader.update(cx, |r, cx| r.touch(cx)); }
+            }
             let Tab::File(f) = t else { continue };
             let m = files::modified(&f.path);
             if m.is_none() || m == f.seen {
@@ -1828,6 +1905,7 @@ impl Esu {
                     e.set_selected_range(at..at, cx);
                     e.set_scroll_offset(scroll, cx);
                 });
+                if let Some(r) = &f.reader { r.update(cx, |r, cx| r.touch(cx)); }
                 if let Some(d) = &f.doc {
                     d.sync(f.editor.read(cx).text());
                 }
@@ -2222,6 +2300,13 @@ impl Esu {
                 }
             }
             Cmd::Processes => self.page(Page::Processes, window, cx),
+            Cmd::Read | Cmd::ReadBeside => {
+                let Some((path, now)) = self.cur().and_then(Project::file).map(|f| (f.path.clone(), f.view)) else { return };
+                if !Kind::of(&path).is_some_and(Kind::source) { return self.say(t("File này không có bản đọc"), false, cx) }
+                let to = if cmd == Cmd::Read { View::Read } else { View::Both };
+                self.set_view(&path, if now == to { View::Source } else { to }, cx);
+                self.focus_tab(window, cx);
+            }
             Cmd::Overview => self.page(Page::Overview, window, cx),
             Cmd::Settings => self.page(Page::Settings, window, cx),
             Cmd::ToggleSide => self.side_open = !self.side_open,

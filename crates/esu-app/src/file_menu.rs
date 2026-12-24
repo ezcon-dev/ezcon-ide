@@ -328,13 +328,14 @@ impl Esu {
         p.split = p.split.take().map(|s| new(&s).unwrap_or(s));
         let (tab, left) = (p.tab, p.left);
         for i in 0..p.tabs.len() {
-            let (path, at, draft, conflict) = match &mut self.projects[ix].tabs[i] {
+            let (path, at, draft, conflict, view) = match &mut self.projects[ix].tabs[i] {
+                Tab::Doc(d) => { if let Some(n) = new(&d.path) { d.path = n.clone(); d.reader.update(cx, |r, _| r.path = n) } continue }
                 Tab::Image(x) => { if let Some(n) = new(&x.path) { x.path = n } continue }
                 Tab::File(f) => {
                     let Some(n) = new(&f.path) else { continue };
                     let (e, dirty) = (f.editor.read(cx), f.dirty);
                     let at = e.cursor_position();
-                    (n, (at.line, at.character), dirty.then(|| e.value().to_string()), f.conflict)
+                    (n, (at.line, at.character), dirty.then(|| e.value().to_string()), f.conflict, f.view)
                 }
                 _ => continue,
             };
@@ -347,6 +348,7 @@ impl Esu {
             // Không mở lại được thì giữ tab cũ, để không mất nội dung.
             p.tabs.insert(i, opened.unwrap_or(old));
             if let Tab::File(f) = &mut p.tabs[i] { f.conflict |= conflict }
+            self.set_view(&path, view, cx);
         }
         let p = &mut self.projects[ix];
         (p.tab, p.left) = (tab, left);

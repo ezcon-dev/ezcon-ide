@@ -161,7 +161,7 @@ mod tests {
         assert!(!en.is_empty(), "en.json hỏng");
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut missing = std::collections::BTreeSet::new();
-        for c in ["esu-app", "esu-core", "esu-ext"] {
+        for c in ["esu-app", "esu-core", "esu-doc", "esu-ext"] {
             let all = esu_core::files::walk(&base.join(c).join("src"), 1000);
             for f in all.iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.to_string_lossy().contains("tests")) {
                 let f = base.join(c).join("src").join(f);
@@ -169,7 +169,8 @@ mod tests {
                 if ["mcp.rs", "i18n.rs", "cli.rs"].contains(&f.file_name().unwrap().to_str().unwrap()) { continue }
                 for s in strings(&std::fs::read_to_string(&f).unwrap()) {
                     let vi = s.chars().any(|c| "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ".contains(c.to_lowercase().next().unwrap()));
-                    if vi && !en.contains_key(&s) { missing.insert(s); }
+                    // Một chữ cái lẻ là bảng tra ký tự của LaTeX.
+                    if vi && s.chars().count() > 1 && !en.contains_key(&s) { missing.insert(s); }
                 }
             }
         }

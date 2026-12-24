@@ -1,10 +1,11 @@
 //! Trạng thái sống của một dự án. Khi ngủ chỉ còn `ProjectState`.
 use crate::agents::Sub;
 use crate::language::Doc;
+use crate::reader::Reader;
 use crate::term_view::TermView;
 use esu_core::account::Profile;
 use esu_core::governor::State;
-use esu_core::store::ProjectState;
+use esu_core::store::{ProjectState, View};
 use esu_core::symbols::Index;
 use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
 use gpui_kit::component::input::{EditorState, InputState, LineDecorationCollection};
@@ -35,6 +36,9 @@ pub struct FileTab {
     pub marks: LineDecorationCollection,
     /// Đoạn Claude vừa đọc hoặc sửa mà người dùng đang xem, đếm từ 0.
     pub touched: Option<(u32, u32)>,
+    pub view: View,
+    /// Bản đọc, tạo khi xem lần đầu.
+    pub reader: Option<Entity<Reader>>,
     pub _events: Subscription,
 }
 
@@ -82,19 +86,37 @@ pub struct ImageTab {
     pub image: Arc<Image>,
 }
 
+/// Tài liệu chỉ để đọc, như PDF hay Word.
+pub struct DocTab {
+    pub path: PathBuf,
+    pub reader: Entity<Reader>,
+    pub seen: Option<SystemTime>,
+}
+
 pub enum Tab {
     File(Box<FileTab>),
     Image(ImageTab),
+    Doc(DocTab),
     Diff(DiffTab),
     Page(Page),
 }
 
 impl Tab {
-    /// File hoặc ảnh đang mở trong tab.
+    /// File, ảnh hoặc tài liệu đang mở trong tab.
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::File(f) => Some(&f.path),
             Self::Image(i) => Some(&i.path),
+            Self::Doc(d) => Some(&d.path),
+            _ => None,
+        }
+    }
+
+    /// Khung đọc đang chiếm cả tab.
+    pub fn reading(&self) -> Option<&Entity<Reader>> {
+        match self {
+            Self::File(f) if f.view == View::Read => f.reader.as_ref(),
+            Self::Doc(d) => Some(&d.reader),
             _ => None,
         }
     }

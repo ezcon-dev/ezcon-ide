@@ -63,6 +63,8 @@ impl Esu {
                 .child(run("up-check", if matches!(self.updater.step, crate::update::Step::Asking) { t("Đang kiểm tra…") } else { t("Kiểm tra ngay") }.into(), Cmd::Update, cx)))
             .child(setting(t("Ngôn ngữ"), t("Thêm ngôn ngữ khác bằng extension.")).child(run("set-lang", language, Cmd::Language, cx)))
             .child(setting(t("Bộ màu"), t("Thêm bộ màu khác bằng extension.")).child(run("set-theme", theme, Cmd::Theme, cx)))
+            .child(setting(t("Mở tài liệu ở bản đọc"), t("Áp dụng cho Markdown, LaTeX, CSV, sổ Jupyter và các tài liệu có mã nguồn khác."))
+                .child(toggle("read-first", t("Mở tài liệu ở bản đọc"), !self.source_first).on_click(cx.listener(|this, _, _, cx| { this.source_first = !this.source_first; this.persist(cx); cx.notify() }))))
             .child(step(t("Ngân sách RAM"), t("Vượt mức này, IDE tắt bớt tiến trình của dự án lâu không dùng."), bytes(p.budget), "set-ram", |e, up| { let g = e.policy.budget >> 30; e.policy.budget = (if up { g + 1 } else { g.saturating_sub(1).max(1) }.min(64)) << 30 }, cx))
             .child(step(t("Tắt language server sau"), t("Tính từ lúc dự án không còn hiện trên màn hình. Mở lại là chạy tiếp."), tr!("{} phút", p.cool_after.as_secs() / 60), "set-cool", |e, up| mins(&mut e.policy.cool_after, up, 5), cx))
             .child(step(t("Cho dự án ngủ sau"), t("Tab, con trỏ và nội dung chưa lưu được giữ trên đĩa."), tr!("{} phút", p.sleep_after.as_secs() / 60), "set-sleep", |e, up| mins(&mut e.policy.sleep_after, up, 10), cx))

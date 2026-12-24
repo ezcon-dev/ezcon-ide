@@ -19,6 +19,7 @@ mod menus;
 mod pages;
 mod language;
 mod project;
+mod reader;
 mod term_view;
 mod ui;
 mod update;

@@ -10,6 +10,7 @@ First version prepared for public release.
 
 - Several projects in one window, with sleep and a RAM budget.
 - Editor with syntax colours, completion, errors while typing, find references and rename across a project. Works without a language server and uses one when it is installed.
+- Reading view for Markdown, LaTeX, reStructuredText, AsciiDoc, Org, HTML, Jupyter notebooks, CSV, SVG and Mermaid, and viewers for PDF, Word, PowerPoint, OpenDocument, spreadsheets, EPUB, RTF and archives.
 - Claude Code panel with one account per project, session tabs, history, and a list and graph of subagents.
 - Git staging by hunk, diffs, branches, a commit graph, and folders with several repositories.
 - Terminal, tasks and debugging.
