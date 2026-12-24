@@ -71,7 +71,7 @@ fn sync(up: u32, down: u32) -> String {
 impl Esu {
     /// Graph đang hiện ở đâu đó, nên cần đọc lịch sử khi làm mới.
     pub fn wants_history(&self) -> bool {
-        (self.side_open && self.side == Side::Git) || self.cur().is_some_and(|p| matches!(p.tabs.get(p.tab), Some(Tab::Page(Page::Graph))))
+        (self.side_open && self.side == Side::Git) || self.cur().is_some_and(|p| matches!(p.tabs.get(p.main_ix()), Some(Tab::Page(Page::Graph))))
     }
 
     /// Mở graph và chi tiết của một commit.
@@ -305,7 +305,7 @@ impl Esu {
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).when(head, |d| d.font_weight(FontWeight::SEMIBOLD)).child(k.subject.clone()))
                     .when(authors, |d| d.child(faint(k.author.clone()).w(px(110.)).flex_none()))
                     .when(dates, |d| d.child(faint(ago(now - k.time)).w(px(90.)).flex_none()))
-                    .when(authors, |d| d.child(faint(k.id[..8.min(k.id.len())].to_string()).font_family(MONO).flex_none()))
+                    .when(authors, |d| d.child(faint(k.id[..8.min(k.id.len())].to_string()).font_family(mono()).flex_none()))
             }).collect()
         })).track_scroll(&self.graph_scroll[usize::from(wide)]).size_full().into_any_element()
     }
@@ -345,7 +345,7 @@ impl Esu {
                     .child(icon_button("commit-close", I::X, t("Đóng")).on_click(cx.listener(|this, _, _, cx| { if let Some(p) = this.cur_mut() { p.commit = None } cx.notify() }))))
                 .when(!body.trim().is_empty(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(c(MUT)).child(body.trim().to_string())))
                 .child(faint(format!("{} <{}>", d.author, d.email))).child(faint(ago(now() - d.time)))
-                .child(div().flex().items_center().gap(px(4.)).child(faint(id[..12.min(id.len())].to_string()).font_family(MONO))
+                .child(div().flex().items_center().gap(px(4.)).child(faint(id[..12.min(id.len())].to_string()).font_family(mono()))
                     .child(icon_button("commit-copy", I::Copy, t("Sao chép mã commit")).on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                         this.say(t("Đã sao chép mã commit"), false, cx);

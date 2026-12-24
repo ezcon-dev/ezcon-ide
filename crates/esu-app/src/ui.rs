@@ -21,7 +21,11 @@ pub const GRN: u32 = 0x7fd1a0;
 pub const RED: u32 = 0xff9a90;
 pub const YEL: u32 = 0xf2c14e;
 pub const BLUE: u32 = 0x8ab4f8;
-pub const MONO: &str = "Menlo";
+static MONO: std::sync::OnceLock<SharedString> = std::sync::OnceLock::new();
+/// Font đều nét của hệ. Thư viện giao diện đã đổi sang font khác khi máy không có font mặc định.
+pub fn mono() -> SharedString {
+    MONO.get().cloned().unwrap_or_default()
+}
 const ACCOUNTS: [u32; 6] = [0x8ab4f8, 0xf2c14e, 0xcf9cf0, 0x7fd1a0, 0xff9a90, 0x7fd6e0];
 
 /// Màu đang dùng, theo thứ tự của `esu_ext::manifest::COLOURS`.
@@ -99,7 +103,7 @@ pub fn theme(cx: &mut App) {
         k.selection = c(BLUE).opacity(0.28);
         let h = std::sync::Arc::make_mut(&mut t.highlight_theme);
         (h.style.editor_background, h.style.editor_gutter_background, h.style.editor_active_line) = (Some(c(BG)), Some(c(BG)), Some(c(INK).opacity(0.05)));
-        t.mono_font_family = MONO.into();
+        let _ = MONO.set(t.mono_font_family.clone());
         t.mono_font_size = px(13.);
         t.font_size = px(13.);
     });
@@ -180,4 +184,10 @@ pub fn ago(secs: i64) -> String {
         3600..86400 => tr!("{} giờ trước", secs / 3600),
         _ => tr!("{} ngày trước", secs / 86400),
     }
+}
+
+/// Ký hiệu phím của macOS thành tên phím trên Linux và Windows.
+pub fn keys(s: &str) -> SharedString {
+    if cfg!(target_os = "macos") { return s.to_string().into() }
+    [("⌥⌘", "Ctrl+Alt+"), ("⇧⌘", "Ctrl+Shift+"), ("⌘", "Ctrl+"), ("⌃", "Ctrl+"), ("⌥", "Alt+"), ("⇧", "Shift+")].iter().fold(s.to_string(), |s, (a, b)| s.replace(a, b)).into()
 }

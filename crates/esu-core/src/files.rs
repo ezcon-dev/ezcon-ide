@@ -102,12 +102,73 @@ pub fn save(path: &Path, text: &str, seen: Option<SystemTime>) -> Result<Option<
     Ok(modified(&real))
 }
 
+fn taken(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
+}
+
+/// Đổi tên hoặc chuyển chỗ, không bao giờ đè lên thứ đã có.
+pub fn rename(from: &Path, to: &Path) -> Result<()> {
+    if to.starts_with(from) && to != from {
+        bail!("Không thể đưa thư mục vào trong chính nó");
+    }
+    // Ổ đĩa không phân biệt hoa thường: đổi `a` thành `A` vẫn là chính file đó.
+    let same = || matches!((from.canonicalize(), to.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if taken(to) && !same() {
+        bail!("Đã có {} ở đó", to.file_name().unwrap_or_default().to_string_lossy());
+    }
+    std::fs::rename(from, to)?;
+    Ok(())
+}
+
+/// Chép file hoặc cả thư mục vào `dir`. Trùng tên thì đặt tên mới, không đè.
+pub fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf> {
+    if dir.starts_with(from) {
+        bail!("Không thể đưa thư mục vào trong chính nó");
+    }
+    let name = Path::new(from.file_name().context("Đường dẫn không hợp lệ")?);
+    // Phần đuôi chỉ có nghĩa với file: thư mục `v1.2` không có đuôi `.2`.
+    let ext = name.extension().filter(|_| !from.is_dir()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = name.to_string_lossy();
+    let stem = stem.strip_suffix(&ext).unwrap_or(&stem);
+    let mut to = dir.join(name);
+    for n in 1.. {
+        if !taken(&to) {
+            break;
+        }
+        to = dir.join(if n == 1 { format!("{stem} copy{ext}") } else { format!("{stem} copy {n}{ext}") });
+    }
+    copy(from, &to)?;
+    Ok(to)
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    if kind.is_dir() {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy(&e.path(), &to.join(e.file_name()))?;
+        }
+    } else if kind.is_file() {
+        std::fs::copy(from, to)?;
+    } else {
+        #[cfg(unix)]
+        if kind.is_symlink() {
+            return Ok(std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?);
+        }
+        bail!("Không chép được {}", from.display());
+    }
+    Ok(())
+}
+
 /// Tên ngôn ngữ cho bộ tô màu; không nhận ra thì là văn bản thường.
 pub fn language(path: &Path) -> &'static str {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match name {
-        "Makefile" | "makefile" => return "make",
+        "Makefile" | "makefile" | "GNUmakefile" => return "make",
         "Dockerfile" | ".zshrc" | ".bashrc" => return "bash",
+        "Gemfile" | "Rakefile" | "Podfile" | "Fastfile" => return "ruby",
+        "Jenkinsfile" => return "groovy",
         "go.mod" | "go.sum" => return "text",
         _ => {}
     }
@@ -117,10 +178,28 @@ pub fn language(path: &Path) -> &'static str {
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "tsx",
         "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        "py" => "python",
+        "py" | "pyi" | "pyw" => "python",
+        "vue" => "vue",
+        "svelte" => "svelte",
+        "cs" => "csharp",
+        "rb" | "rake" | "gemspec" => "ruby",
+        "lua" => "lua",
+        "dart" => "dart",
+        "scala" | "sc" => "scala",
+        "groovy" | "gradle" => "groovy",
+        "ex" | "exs" => "elixir",
+        "zig" => "zig",
+        "sol" => "solidity",
+        "jl" => "julia",
+        "pl" | "pm" => "perl",
+        "r" | "R" => "r",
+        "ps1" | "psm1" => "powershell",
+        "hs" => "haskell",
+        "nim" => "nim",
+        "fs" | "fsx" => "fsharp",
         "php" => "php",
-        "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "c" | "h" | "m" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "mm" => "cpp",
         "java" => "java",
         "kt" | "kts" => "kotlin",
         "swift" => "swift",
@@ -129,7 +208,7 @@ pub fn language(path: &Path) -> &'static str {
         "toml" => "toml",
         "md" | "markdown" => "markdown",
         "html" | "htm" => "html",
-        "css" | "scss" => "css",
+        "css" | "scss" | "less" => "css",
         "sql" => "sql",
         "sh" | "bash" | "zsh" => "bash",
         "proto" => "proto",
@@ -154,9 +233,11 @@ pub(crate) fn test_dir(tag: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    #[cfg(unix)]
     fn save_keeps_mode_and_detects_outside_edits() {
         let f = test_dir("save").join("a.sh");
         std::fs::write(&f, "một").unwrap();
@@ -184,6 +265,29 @@ mod tests {
         assert_eq!(got, [".env.sample", ".gitignore", "src/a.rs"].map(PathBuf::from));
         assert_eq!(walk(&d, 1).len(), 1);
         assert_eq!(list(&d)[0].name, "node_modules");
+    }
+
+    #[test]
+    fn copy_and_rename_never_overwrite() {
+        let d = test_dir("copy");
+        std::fs::create_dir_all(d.join("v1.2/sâu")).unwrap();
+        std::fs::write(d.join("v1.2/sâu/a.rs"), "gốc").unwrap();
+        std::fs::write(d.join("a.rs"), "ngoài").unwrap();
+        let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name(copy_into(&d.join("a.rs"), &d).unwrap()), "a copy.rs");
+        assert_eq!(name(copy_into(&d.join("a.rs"), &d).unwrap()), "a copy 2.rs");
+        let v = copy_into(&d.join("v1.2"), &d).unwrap();
+        assert_eq!(std::fs::read_to_string(v.join("sâu/a.rs")).unwrap(), "gốc");
+        assert_eq!(name(v), "v1.2 copy");
+        std::fs::write(d.join(".env"), "").unwrap();
+        assert_eq!(name(copy_into(&d.join(".env"), &d).unwrap()), ".env copy");
+        // Chép hay chuyển thư mục vào trong chính nó sẽ chạy mãi hoặc mất dữ liệu.
+        assert!(copy_into(&d.join("v1.2"), &d.join("v1.2/sâu")).is_err());
+        assert!(rename(&d.join("v1.2"), &d.join("v1.2/sâu/x")).is_err());
+        assert!(rename(&d.join("v1.2/sâu/a.rs"), &d.join("a.rs")).is_err());
+        assert_eq!(std::fs::read_to_string(d.join("a.rs")).unwrap(), "ngoài");
+        rename(&d.join("a.rs"), &d.join("A.rs")).unwrap();
+        assert!(list(&d).iter().any(|e| e.name == "A.rs") && !list(&d).iter().any(|e| e.name == "a.rs"));
     }
 
     #[test]

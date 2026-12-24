@@ -44,21 +44,22 @@ impl TermView {
         ((f32::from(d.y).max(0.) / LEADING) as usize, (f32::from(d.x).max(0.) / f32::from(self.cell)) as usize)
     }
 
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(s) = self.term.selection() { cx.write_to_clipboard(ClipboardItem::new_string(s)) }
+    }
+
+    fn paste_text(&self, cx: &mut Context<Self>) {
+        if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) { self.term.paste(&s) }
+    }
+
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
-        if m.platform {
+        // Linux và Windows: Ctrl+C là ngắt chương trình, nên chép và dán dùng Ctrl+Shift.
+        if m.platform || (!cfg!(target_os = "macos") && m.control && m.shift) {
             match k.key.as_str() {
-                "c" => {
-                    if let Some(s) = self.term.selection() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    }
-                }
-                "v" => {
-                    if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        self.term.paste(&s);
-                    }
-                }
+                "c" => self.copy(cx),
+                "v" => self.paste_text(cx),
                 "k" => self.term.input("\x0c"),
                 _ => return,
             }
@@ -192,6 +193,9 @@ impl Render for TermView {
             .pt(px(4.))
             .track_focus(&self.focus)
             .key_context("Terminal")
+            // Từ menu Sửa.
+            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| this.paste_text(cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
                 w.focus(&this.focus, cx);
@@ -223,7 +227,7 @@ impl Render for TermView {
                     {
                         let view = view.clone();
                         move |b: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                            let run = TextRun { len: 10, font: font(MONO), color: c(INK), ..Default::default() };
+                            let run = TextRun { len: 10, font: font(mono()), color: c(INK), ..Default::default() };
                             let cell = window.text_system().shape_line("MMMMMMMMMM".into(), px(SIZE), &[run], None).width / 10.;
                             view.update(cx, |v, _| {
                                 v.cell = cell;
@@ -248,7 +252,7 @@ impl Render for TermView {
                                     window.paint_quad(fill(Bounds::new(at(r, col), size(cell * run.cells as f32, px(LEADING))), bg));
                                 }
                                 if !run.text.trim().is_empty() {
-                                    let mut f = font(MONO);
+                                    let mut f = font(mono());
                                     if run.bold {
                                         f.weight = FontWeight::BOLD;
                                     }
@@ -274,7 +278,7 @@ impl Render for TermView {
                         let Some((r, col)) = screen.cursor else { return };
                         if !marked.is_empty() {
                             let t = TextRun {
-                                len: marked.len(), font: font(MONO), color: c(INK), background_color: Some(c(SELECT)),
+                                len: marked.len(), font: font(mono()), color: c(INK), background_color: Some(c(SELECT)),
                                 underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c(ACC)), wavy: false }), ..Default::default()
                             };
                             let line = window.text_system().shape_line(marked.into(), px(SIZE), &[t], None);

@@ -15,18 +15,29 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-channel = "2"
+log = "0.4"
 lsp-types = { version = "0.97", features = ["proposed"] }
 # runtime_shaders: không cần cài Metal Toolchain của Xcode để biên dịch.
 gpui_platform = { workspace = true, features = ["runtime_shaders"] }
 gpui-kit = { workspace = true, features = [
   "gpui-pre", "component", "assets",
-  "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-css",
+  "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-csharp", "tree-sitter-css",
   "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript",
-  "tree-sitter-kotlin", "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-php",
-  "tree-sitter-proto", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-sql",
+  "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-php",
+  "tree-sitter-proto", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-sql",
   "tree-sitter-swift", "tree-sitter-toml", "tree-sitter-tsx", "tree-sitter-typescript",
   "tree-sitter-yaml",
 ] }
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+# Trên macOS, Finder tự chuyển vào Thùng rác.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash = "5.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [features]
 # Điều khiển và chụp màn hình app thật khi kiểm thử. Không bật trong bản phát hành.

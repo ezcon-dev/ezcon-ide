@@ -34,7 +34,7 @@ pub fn detect(root: &Path) -> Vec<Task> {
         }
     }
     if has("pyproject.toml") || has("pytest.ini") {
-        add("python: pytest".into(), "python3 -m pytest".into());
+        add("python: pytest".into(), if cfg!(windows) { "python -m pytest" } else { "python3 -m pytest" }.into());
     }
     if has("docker-compose.yml") || has("compose.yaml") || has("compose.yml") {
         add("docker: compose up".into(), "docker compose up".into());
@@ -54,7 +54,7 @@ pub fn detect(root: &Path) -> Vec<Task> {
 /// Tên do dự án đặt, có thể là dự án lạ: không để nó thành lệnh khác.
 pub fn quote(s: &str) -> String {
     let safe = !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c));
-    if safe { s.into() } else { format!("'{}'", s.replace('\'', r"'\''")) }
+    if safe { s.into() } else { format!("'{}'", s.replace('\'', if cfg!(windows) { "''" } else { r"'\''" })) }
 }
 
 #[cfg(test)]

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Esu IDE
+Comment=Code editor for many projects and many Claude accounts
+Comment[vi]=Trình soạn thảo cho nhiều dự án và nhiều tài khoản Claude
+Exec=/opt/esu-ide/esu %F
+Icon=esu-ide
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=esu-ide

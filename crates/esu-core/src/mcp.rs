@@ -31,7 +31,7 @@ pub fn secret(p: &Path) -> bool {
 
 /// Hỏi cửa sổ IDE đang mở. Không mở thì báo lỗi rõ.
 pub fn ask_ide(dir: &Path, v: &Value) -> Result<Value> {
-    let s = std::os::unix::net::UnixStream::connect(dir.join("ide.sock")).ok().context("Esu IDE chưa mở")?;
+    let s = crate::os::UnixStream::connect(dir.join("ide.sock")).ok().context("Esu IDE chưa mở")?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     writeln!(&s, "{v}")?;
     let mut l = String::new();
@@ -67,10 +67,10 @@ impl Server {
     }
 
     fn file(&self, a: &Value) -> Result<(PathBuf, PathBuf)> {
-        let root = self.root(a)?.canonicalize()?;
+        let root = crate::os::canonical(&self.root(a)?)?;
         let rel = Path::new(a["path"].as_str().context("Thiếu path")?);
         ensure!(rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)), "path phải là đường dẫn tương đối trong dự án");
-        let p = root.join(rel).canonicalize().with_context(|| format!("Không có file {}", rel.display()))?;
+        let p = crate::os::canonical(&root.join(rel)).with_context(|| format!("Không có file {}", rel.display()))?;
         ensure!(p.starts_with(&root), "File nằm ngoài dự án");
         ensure!(!secret(rel) && !secret(p.strip_prefix(&root)?), "File này thường chứa khoá hoặc mật khẩu nên không được chia sẻ");
         Ok((root, p))

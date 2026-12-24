@@ -32,7 +32,7 @@ impl Change {
 }
 
 fn git(root: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut c = crate::os::command("git");
     c.arg("--no-optional-locks").args(["-c", "core.quotepath=off"]).arg("-C").arg(root);
     c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").stdin(Stdio::null());
     c
@@ -457,6 +457,31 @@ pub fn commit_diff(root: &Path, parent: Option<&str>, id: &str, path: &Path) -> 
     Ok(parse_diff(&String::from_utf8_lossy(&out)))
 }
 
+/// Các commit đã sửa một file, mới trước, kèm tên của file lúc đó (file có thể đã đổi tên).
+pub fn file_log(root: &Path, path: &Path, limit: usize) -> Result<Vec<(Commit, PathBuf)>> {
+    let out = run(git(root).env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["log", "--follow", "--name-only", "-z", "--format=%x02%H%x00%P%x00%an%x00%at%x00%s%x00", &format!("-n{limit}"), "--"]).arg(path))?;
+    let out = String::from_utf8_lossy(&out);
+    Ok(out.split('\u{2}').filter_map(|r| {
+        let f: Vec<_> = r.splitn(6, '\0').collect();
+        let [id, parents, author, time, subject, rest] = f[..] else { return None };
+        let name = rest.split(['\0', '\n']).find(|s| !s.is_empty())?;
+        let c = Commit { id: id.into(), parents: parents.split_whitespace().map(Into::into).collect(), author: author.into(), time: time.parse().unwrap_or(0), subject: subject.into() };
+        Some((c, name.into()))
+    }).collect())
+}
+
+/// So hai file bất kỳ, không cần nằm trong kho.
+pub fn compare_files(old: &Path, new: &Path) -> Result<Vec<Hunk>> {
+    let dir = new.parent().context("Đường dẫn không hợp lệ")?;
+    let out = git(dir).args(["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--"]).arg(old).arg(new).output().context("Không chạy được git")?;
+    // Mã 1 là hai file khác nhau, nhưng cũng là không đọc được file; khi đó không có diff nào.
+    if !out.status.success() && out.stdout.is_empty() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(parse_diff(&String::from_utf8_lossy(&out.stdout)))
+}
+
 pub fn commit(root: &Path, message: &str) -> Result<()> {
     if message.trim().is_empty() {
         bail!("Chưa có nội dung commit");
@@ -467,6 +492,28 @@ pub fn commit(root: &Path, message: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_log_follows_renames_and_compares() {
+        let d = repo();
+        let body = "một\nhai\nba\nbốn\n";
+        std::fs::write(d.join("cũ [1].txt"), body).unwrap();
+        run(git(&d).args(["add", "-A"])).unwrap();
+        commit(&d, "tạo").unwrap();
+        run(git(&d).args(["mv", "cũ [1].txt", "mới.txt"])).unwrap();
+        commit(&d, "đổi tên").unwrap();
+        std::fs::write(d.join("mới.txt"), body.replace("hai", "2")).unwrap();
+        std::fs::write(d.join("khác.txt"), "x").unwrap();
+        run(git(&d).args(["add", "-A"])).unwrap();
+        commit(&d, "sửa").unwrap();
+        let log: Vec<_> = file_log(&d, Path::new("mới.txt"), 50).unwrap().into_iter().map(|(c, p)| (c.subject, p.display().to_string())).collect();
+        let want = [("sửa", "mới.txt"), ("đổi tên", "mới.txt"), ("tạo", "cũ [1].txt")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(log, want);
+        let h = compare_files(&d.join("khác.txt"), &d.join("mới.txt")).unwrap();
+        assert!(h[0].lines.contains(&"+2".to_string()) && h[0].lines.contains(&"-x".to_string()), "{h:?}");
+        assert!(compare_files(&d.join("mới.txt"), &d.join("mới.txt")).unwrap().is_empty());
+        assert!(compare_files(&d.join("không có"), &d.join("mới.txt")).is_err());
+    }
 
     fn repo() -> PathBuf {
         let d = crate::files::test_dir("git");

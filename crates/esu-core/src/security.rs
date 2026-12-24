@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -90,13 +90,12 @@ pub const ENGINES: [Engine; 2] = [CVE, PENTEST];
 impl Engine {
     /// Chỗ đặt bản được cập nhật riêng.
     pub fn installed(&self) -> Result<PathBuf> {
-        let home = PathBuf::from(std::env::var_os("HOME").context("Thiếu HOME")?);
-        Ok(home.join("Library/Application Support/Esu IDE/engines").join(self.name))
+        Ok(crate::os::data_dir(&crate::os::home()).join("engines").join(crate::os::exe(self.name)))
     }
 
     /// Phiên bản của `file`, sau khi chắc rằng nó chạy được và đúng giao thức.
     pub fn version(&self, file: &Path) -> Result<String> {
-        let out = Command::new(file).arg("version").stdin(Stdio::null()).output().with_context(|| format!("Không chạy được engine {}", self.name))?;
+        let out = crate::os::command(file).arg("version").stdin(Stdio::null()).output().with_context(|| format!("Không chạy được engine {}", self.name))?;
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).with_context(|| format!("Engine {} trả lời sai", self.name))?;
         self.check(&v)?;
         Ok(v["engine"].as_str().unwrap_or("0.0.0").into())
@@ -114,7 +113,7 @@ impl Engine {
         if let Some(p) = std::env::var_os(self.env) {
             return Ok(p.into());
         }
-        let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(self.name)));
+        let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(crate::os::exe(self.name))));
         let number = |v: &str| v.split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>();
         let mut last = anyhow::anyhow!("Chưa cài engine {}", self.name);
         let mut best: Option<(Vec<u32>, PathBuf)> = None;
@@ -131,7 +130,7 @@ impl Engine {
 
 pub fn scan(engine: &Path, root: &Path) -> Result<Report> {
     let run = |args: &[&std::ffi::OsStr]| {
-        Command::new(engine).args(args).env("PATH", crate::rpc::search_path()).stdin(Stdio::null()).output().context("Không chạy được engine CVE")
+        crate::os::command(engine).args(args).env("PATH", crate::rpc::search_path()).stdin(Stdio::null()).output().context("Không chạy được engine CVE")
     };
     CVE.version(engine)?;
     let out = run(&["scan".as_ref(), root.as_os_str(), "--json".as_ref()])?;
@@ -143,7 +142,7 @@ pub fn scan(engine: &Path, root: &Path) -> Result<Report> {
 }
 
 pub fn update(engine: &Path) -> Result<()> {
-    let out = Command::new(engine).arg("update").stdin(Stdio::null()).output()?;
+    let out = crate::os::command(engine).arg("update").stdin(Stdio::null()).output()?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }

@@ -92,14 +92,13 @@ fn tidy(issues: &mut Vec<Issue>) {
 /// File nào không được git theo dõi vì nằm trong `.gitignore`: khoá ở đó chưa bị đưa lên git.
 fn ignored(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
     use std::io::Write;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    let git = Command::new("git").args(["check-ignore", "-z", "--stdin"]).current_dir(root).env("PATH", crate::rpc::search_path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let git = crate::os::command("git").args(["check-ignore", "-z", "--stdin"]).current_dir(root).env("PATH", crate::rpc::search_path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let Ok(mut c) = git else { return vec![] };
     let mut input = c.stdin.take().unwrap();
-    let list: Vec<u8> = files.iter().flat_map(|f| [f.as_os_str().as_bytes(), b"\0"].concat()).collect();
+    let list: Vec<u8> = files.iter().flat_map(|f| [f.as_os_str().as_encoded_bytes(), b"\0"].concat()).collect();
     std::thread::spawn(move || input.write_all(&list));
     let out = c.wait_with_output().map(|o| o.stdout).unwrap_or_default();
-    out.split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| std::ffi::OsString::from_vec(b.to_vec()).into()).collect()
+    out.split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| String::from_utf8_lossy(b).into_owned().into()).collect()
 }
 
 /// Không giữ lại nội dung khoá, kể cả bản đã che.
@@ -129,19 +128,39 @@ fn gitleaks(bytes: &[u8], root: &Path) -> Result<Report> {
     Ok(Report { issues, ..Report::default() })
 }
 
+/// Bộ luật OWASP Top 10. Giấy phép không cho phân phối lại, nên tải thẳng từ semgrep.dev, giữ 7 ngày.
+fn rules(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let (file, new) = (dir.join("owasp-top-ten.yml"), dir.join(format!("owasp-top-ten.{}.new", std::process::id())));
+    let fresh = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a < Duration::from_secs(7 * 86400)));
+    if !fresh {
+        let got = crate::os::command("curl").args(["-fsSL", "--proto", "=https", "-m", "60", "-o"]).arg(&new).arg("https://semgrep.dev/c/p/owasp-top-ten").stdin(Stdio::null()).output();
+        if got.is_ok_and(|o| o.status.success()) && std::fs::read(&new).is_ok_and(|b| b.starts_with(b"rules:")) {
+            std::fs::rename(&new, &file)?;
+        } else {
+            let _ = std::fs::remove_file(&new);
+            // Mất mạng thì dùng bộ luật đã lưu.
+            if !file.is_file() { bail!("Không tải được bộ luật. Hãy kiểm tra mạng rồi quét lại.") }
+        }
+    }
+    Ok(file)
+}
+
 /// `own` là bản đi kèm IDE; không có thì dùng bản cài trên máy.
 fn command(kind: Kind, root: &Path, own: Option<&Path>) -> Result<Command> {
     let mut c = match (kind, own) {
-        (Kind::Owasp, Some(s)) => { let mut c = Command::new("/bin/sh"); c.arg(s); c }
-        (_, Some(p)) => Command::new(p),
-        (k, None) => Command::new(crate::rpc::which(k.program()).with_context(|| format!("Chưa cài {}", k.program()))?),
+        (_, Some(p)) => crate::os::command(p),
+        (k, None) => crate::os::command(crate::rpc::which(k.program()).with_context(|| format!("Chưa cài {}", k.program()))?),
     };
     match kind {
         Kind::Owasp => {
-            if own.is_none() {
-                c.args(["scan", "--config", "p/owasp-top-ten", "--metrics", "off", "."]);
+            if own.is_some() {
+                let dir = std::env::var_os("ESU_STATE_DIR").map_or_else(|| crate::os::data_dir(&crate::os::home()), PathBuf::from).join("semgrep");
+                c.args(["scan", "--experimental", "--disable-version-check", "--config"]).arg(rules(&dir)?).env("SEMGREP_SETTINGS_FILE", dir.join("settings.yml"));
+            } else {
+                c.args(["scan", "--config", "p/owasp-top-ten"]);
             }
-            c.args(["--json", "--quiet"]);
+            c.args(["--metrics", "off", "--json", "--quiet", "."]);
         }
         Kind::Secrets => {
             c.args(["dir", ".", "--redact", "--no-banner", "--no-color", "--log-level", "error", "--exit-code", "0", "--report-format", "json", "--report-path", "-"]);
@@ -154,8 +173,11 @@ fn command(kind: Kind, root: &Path, own: Option<&Path>) -> Result<Command> {
 }
 
 pub fn scan(kind: Kind, root: &Path, own: Option<&Path>, stop: &AtomicBool) -> Result<Report> {
+    run(kind, root, command(kind, root, own)?, stop)
+}
+
+fn run(kind: Kind, root: &Path, mut c: Command, stop: &AtomicBool) -> Result<Report> {
     let name = kind.program();
-    let mut c = command(kind, root, own)?;
     c.current_dir(root).env("PATH", crate::rpc::search_path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut m = Managed::spawn(&mut c).with_context(|| format!("Không chạy được {name}"))?;
     let (mut out, mut err) = (m.child.stdout.take().unwrap(), m.child.stderr.take().unwrap());
@@ -232,9 +254,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn failure_is_not_clean() {
         let f = std::env::temp_dir().join(format!("esu-scan-{}.sh", std::process::id()));
-        let go = |body: &str, stop: bool| { std::fs::write(&f, body).unwrap(); scan(Kind::Owasp, Path::new("/"), Some(&f), &AtomicBool::new(stop)) };
+        let go = |body: &str, stop: bool| { std::fs::write(&f, body).unwrap(); let mut c = Command::new("sh"); c.arg(&f); run(Kind::Owasp, Path::new("/"), c, &AtomicBool::new(stop)) };
         assert!(go(r#"echo '{"results":[]}'"#, false).unwrap().issues.is_empty());
         assert!(go("echo mất mạng >&2; exit 1", false).unwrap_err().to_string().contains("mất mạng"));
         assert!(go("sleep 30", true).unwrap_err().to_string().contains("dừng"));

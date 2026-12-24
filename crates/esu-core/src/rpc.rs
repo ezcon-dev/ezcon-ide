@@ -3,8 +3,8 @@ use crate::process::Managed;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::mpsc::{Sender, channel};
 
 /// Tin lớn hơn mức này là dấu hiệu server hỏng, không cấp phát theo.
@@ -49,7 +49,7 @@ pub struct Peer {
 impl Peer {
     /// `on` được gọi trên luồng đọc; `None` là tiến trình đã đóng.
     pub fn start(program: &str, args: &[&str], cwd: &Path, on: impl Fn(Option<Value>) + Send + 'static) -> Result<Self> {
-        let mut cmd = Command::new(program);
+        let mut cmd = crate::os::command(program);
         cmd.args(args).current_dir(cwd).env("PATH", search_path());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut proc = Managed::spawn(&mut cmd).with_context(|| format!("Không chạy được {program}"))?;
@@ -83,27 +83,28 @@ impl Peer {
     }
 }
 
-/// App mở từ Finder chỉ có PATH tối thiểu, nên thêm các chỗ cài công cụ quen thuộc.
-pub fn search_path() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut out = std::env::var("PATH").unwrap_or_default();
-    for d in [
-        format!("{home}/.cargo/bin"), format!("{home}/go/bin"), format!("{home}/.local/bin"), format!("{home}/.bun/bin"),
-        "/opt/homebrew/bin".into(), "/usr/local/bin".into(), "/usr/local/go/bin".into(), "/usr/bin".into(), "/bin".into(),
-    ] {
-        if !out.split(':').any(|p| p == d) {
-            out = format!("{out}:{d}");
-        }
+/// App mở từ Finder hay menu chỉ có PATH tối thiểu, nên thêm các chỗ cài công cụ quen thuộc.
+pub fn search_path() -> std::ffi::OsString {
+    let home = crate::os::home();
+    let mut out: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut more: Vec<PathBuf> = [".cargo/bin", "go/bin", ".local/bin", ".bun/bin"].iter().map(|d| home.join(d)).collect();
+    if cfg!(windows) {
+        more.push(home.join("AppData/Roaming/npm"));
+    } else {
+        more.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     }
-    out
+    for d in more {
+        if !out.contains(&d) { out.push(d) }
+    }
+    // Thư mục có dấu phân cách trong tên thì bỏ cả phần thêm, dùng PATH gốc.
+    std::env::join_paths(out).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// Đường dẫn đầy đủ của một chương trình trong `search_path`.
-pub fn which(name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    search_path().split(':').filter(|p| !p.is_empty()).map(|p| Path::new(p).join(name)).find(|p| {
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+pub fn which(name: &str) -> Option<PathBuf> {
+    // Trên Windows, công cụ cài bằng npm là file `.cmd`.
+    let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    std::env::split_paths(&search_path()).filter(|p| p.is_absolute()).flat_map(|p| ends.iter().map(move |e| p.join(format!("{name}{e}")))).find(|p| crate::os::runnable(p))
 }
 
 #[cfg(test)]

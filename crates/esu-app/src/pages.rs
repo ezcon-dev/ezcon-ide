@@ -57,6 +57,7 @@ impl Esu {
         };
         let age = if self.cve.updated == 0 { t("chưa cập nhật lần nào").to_string() } else { ago(now() - self.cve.updated) };
         div().id("settings-page").size_full().overflow_y_scroll().p(px(20.)).child(title(t("Cài đặt")))
+            .child(setting(t("Phiên bản"), t("Gửi kèm dòng này khi báo lỗi.")).child(run("set-about", crate::menus::version(), Cmd::About, cx)))
             .child(setting(t("Ngôn ngữ"), t("Thêm ngôn ngữ khác bằng extension.")).child(run("set-lang", language, Cmd::Language, cx)))
             .child(setting(t("Bộ màu"), t("Thêm bộ màu khác bằng extension.")).child(run("set-theme", theme, Cmd::Theme, cx)))
             .child(step(t("Ngân sách RAM"), t("Vượt mức này, IDE tắt bớt tiến trình của dự án lâu không dùng."), bytes(p.budget), "set-ram", |e, up| { let g = e.policy.budget >> 30; e.policy.budget = (if up { g + 1 } else { g.saturating_sub(1).max(1) }.min(64)) << 30 }, cx))
@@ -98,7 +99,7 @@ impl Esu {
                 .child(run("acc-find", t("Tìm trên máy này…").into(), Cmd::FindAccounts, cx))
                 .when(!self.profiles.is_empty(), |d| d.child(button("acc-check", t("Kiểm tra đăng nhập"), false).on_click(cx.listener(|this, _, _, cx| { this.sign_ins.clear(); this.check_sign_in(cx); cx.notify() })))))
             .child(note(t("IDE không tự thêm tài khoản nào. Đăng nhập do Claude Code tự làm; IDE không đọc hay lưu token.")).px(px(0.)))
-            .when(!tools.is_empty(), |d| d.child(part(t("Language server còn thiếu"))).children(tools.into_iter().map(|x| div().py(px(3.)).font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(message(&x)))))
+            .when(!tools.is_empty(), |d| d.child(part(t("Language server còn thiếu"))).children(tools.into_iter().map(|x| div().py(px(3.)).font_family(mono()).text_size(px(12.)).text_color(c(MUT)).child(message(&x)))))
             .into_any_element()
     }
 

@@ -9,6 +9,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as Ansi, CursorShape, NamedColor};
+use crate::process::{Signal, signal};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -111,11 +112,13 @@ impl Terminal {
     /// `command`: chạy trong shell đăng nhập rồi giữ shell lại để xem kết quả.
     pub fn start(cwd: &Path, command: Option<&str>, cols: u16, rows: u16, tx: Sender<Event>) -> Result<Self> {
         let size = Size { cols: cols.max(2).into(), rows: rows.max(1).into() };
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut args = vec!["-l".to_string()];
-        if let Some(c) = command {
-            args.extend(["-i".into(), "-c".into(), format!("{c}; exec {shell} -l")]);
-        }
+        let shell = crate::os::shell();
+        let args: Vec<String> = match command {
+            Some(c) if cfg!(windows) => vec!["-NoLogo".into(), "-NoExit".into(), "-Command".into(), c.into()],
+            None if cfg!(windows) => vec!["-NoLogo".into()],
+            Some(c) => vec!["-l".into(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -l")],
+            None => vec!["-l".into()],
+        };
         let mut env = std::collections::HashMap::from([
             ("TERM".into(), "xterm-256color".into()),
             ("COLORTERM".into(), "truecolor".into()),
@@ -130,9 +133,14 @@ impl Terminal {
             working_directory: Some(cwd.into()),
             drain_on_exit: true,
             env,
+            #[cfg(windows)]
+            escape_args: true,
         };
         let pty = tty::new(&options, window(size), 0)?;
+        #[cfg(unix)]
         let pid = pty.child().id() as i32;
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map_or(0, |p| p.get() as i32);
         let proxy = Proxy { tx, out: Arc::default() };
         let config = Config { scrolling_history: SCROLLBACK, ..Default::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
@@ -273,13 +281,13 @@ impl Drop for Terminal {
         let root = self.pid;
         let mut pids = crate::process::tree(root);
         for p in &pids {
-            unsafe { libc::kill(*p, libc::SIGHUP) };
+            signal(*p, Signal::Hangup);
         }
         // Chỉ ngừng đọc sau khi chúng tắt hẳn: macOS giữ tiến trình ở bước thoát cho tới
         // khi chữ còn trong pty được đọc hết, mà luồng đọc lại đợi chúng thoát.
         let out = self.out.clone();
         std::thread::spawn(move || {
-            let alive = |p: &i32| unsafe { libc::kill(*p, 0) == 0 };
+            let alive = |p: &i32| crate::process::alive(*p);
             let gone = |pids: &[i32]| (0..20).any(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 !pids.iter().any(alive)
@@ -289,7 +297,7 @@ impl Drop for Terminal {
                     pids.extend(crate::process::tree(root));
                 }
                 for p in pids.iter().filter(|p| alive(p)) {
-                    unsafe { libc::kill(*p, libc::SIGKILL) };
+                    signal(*p, Signal::Kill);
                 }
                 gone(&pids);
             }
@@ -327,7 +335,7 @@ fn color(c: Ansi) -> Color {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
@@ -373,7 +381,7 @@ mod tests {
         }
         let pids = crate::process::tree(t.pid());
         drop(t);
-        let alive = || pids.iter().any(|p| unsafe { libc::kill(*p, 0) == 0 });
+        let alive = || pids.iter().any(|p| crate::process::alive(*p));
         while alive() {
             assert!(Instant::now() < end, "còn tiến trình sau khi đóng");
             std::thread::sleep(Duration::from_millis(30));

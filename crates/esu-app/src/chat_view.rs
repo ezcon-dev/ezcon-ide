@@ -30,7 +30,7 @@ fn coloured(text: &str) -> StyledText {
 }
 
 fn code(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
-    div().id(id).max_h(px(260.)).overflow_y_scroll().p(px(8.)).rounded(px(5.)).bg(c(DEEP)).font_family(MONO).text_size(px(12.)).child(coloured(text))
+    div().id(id).max_h(px(260.)).overflow_y_scroll().p(px(8.)).rounded(px(5.)).bg(c(DEEP)).font_family(mono()).text_size(px(12.)).child(coloured(text))
 }
 
 fn card(open: bool) -> Div {
@@ -115,7 +115,7 @@ impl Esu {
                     .child(div().flex_none().text_color(c(MUT)).child(name.clone()))
                     .child(match main {
                         Some(x) => div().flex_1().min_w_0().child(self.touch_link(i * 100, x, cx)),
-                        None if about.is_empty() => div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(line.to_string()),
+                        None if about.is_empty() => div().flex_1().min_w_0().truncate().font_family(mono()).text_size(px(12.)).text_color(c(MUT)).child(line.to_string()),
                         None => div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(about.clone()),
                     })
                     .child(right.flex_none().text_size(px(11.)).text_color(c(MUT)))

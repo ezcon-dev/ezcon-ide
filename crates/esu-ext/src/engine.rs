@@ -39,14 +39,14 @@ pub fn check(r: &Registry, e: Engine, have: &str) -> Result<Option<Offer>> {
 
 /// Tải, kiểm, chạy thử rồi mới thay. Bản cũ giữ lại để quay về.
 pub fn install(r: &Registry, e: Engine, o: &Offer, to: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let t = target();
     sign::verify(&r.key, sign::ENGINE, &fields(e.name, &t, &o.release.version, &o.protocol.to_string(), &o.release.sha256), &o.release.sig)?;
     let bytes = r.download(&o.release, MAX)?;
     std::fs::create_dir_all(to.parent().context("Thiếu thư mục engine")?)?;
-    let tmp = to.with_extension("new");
+    // Giữ đuôi `.exe`: Windows không chạy file có đuôi lạ.
+    let tmp = to.with_file_name(esu_core::os::exe(&format!("{}-new", e.name)));
     std::fs::write(&tmp, bytes)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    esu_core::os::set_mode(&tmp, 0o755)?;
     let tried = e.version(&tmp);
     let ok = tried.as_ref().is_ok_and(|v| *v == o.release.version);
     if !ok {

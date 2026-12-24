@@ -8,7 +8,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    esu_core::os::home()
 }
 
 impl Esu {

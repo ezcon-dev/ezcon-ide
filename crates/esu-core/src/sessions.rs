@@ -93,7 +93,7 @@ pub fn live(p: &Profile) -> HashMap<String, bool> {
         let v: Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
         let status = v["status"].as_str().filter(|s| *s != "idle")?;
         // File còn sót lại khi tiến trình bị tắt ngang.
-        (unsafe { libc::kill(pid, 0) } == 0).then(|| Some((v["sessionId"].as_str()?.to_string(), status != "busy")))?
+        crate::process::alive(pid).then(|| Some((v["sessionId"].as_str()?.to_string(), status != "busy")))?
     }).collect()
 }
 

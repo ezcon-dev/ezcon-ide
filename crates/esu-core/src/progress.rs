@@ -3,7 +3,6 @@ use crate::git;
 use crate::search::{self, Query};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +23,7 @@ pub struct Progress {
 }
 
 pub fn log(root: &Path, limit: usize) -> Result<Vec<Commit>> {
-    let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(root)
+    let out = crate::os::command("git").arg("--no-optional-locks").arg("-C").arg(root)
         .args(["log", "-z", "--format=%h%x1f%an%x1f%at%x1f%s", &format!("-{limit}")]).output()?;
     // Repo chưa có commit nào không phải là lỗi.
     let text = String::from_utf8_lossy(&out.stdout);
@@ -57,6 +56,7 @@ pub fn collect(root: &Path, now: i64) -> Result<Progress> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn counts_commits_and_todos() {

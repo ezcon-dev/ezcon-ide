@@ -125,7 +125,7 @@ Không IDE nào hỗ trợ sâu mọi ngôn ngữ, nên chia ba mức:
 Bảng tổng quan mỗi dự án: nhánh, thay đổi chưa commit, commit gần đây, build/test cuối, số lỗi, CVE đang mở, TODO, phiên Claude, RAM.
 
 ### Nhiều tài khoản Claude
-- Mỗi dự án có một profile trỏ tới một `CLAUDE_CONFIG_DIR`. Ví dụ `.claude-canhan`, `.claude-congty`, `.claude-khach`.
+- Mỗi dự án có một profile trỏ tới một `CLAUDE_CONFIG_DIR`. Ví dụ `.claude-canhan`, `.claude-congty`.
 - Tự nhập cấu hình từ `claudeCode.environmentVariables` trong `.vscode/settings.json`.
 - Tên tài khoản và màu luôn hiện trên thanh trạng thái để tránh dùng nhầm.
 - Dự án chưa gắn tài khoản thì hỏi, không âm thầm dùng mặc định.

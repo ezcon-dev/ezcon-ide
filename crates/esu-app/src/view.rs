@@ -11,7 +11,9 @@ use esu_core::security::{Finding, Level};
 use esu_core::{files, git};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::{Editor, IndentInline, Input};
+use crate::file_menu::OnFile;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
@@ -98,12 +100,15 @@ impl Render for Esu {
             .key_context("Esu")
             .on_action(cx.listener(|this, a: &Do, window, cx| {
                 // Escape chỉ là của IDE khi bảng chọn đang mở.
-                if a.0 == Cmd::Dismiss && this.palette.is_none() && this.menu.is_none() {
+                if a.0 == Cmd::Dismiss && this.palette.is_none() && this.menu.is_none() && !this.about {
                     cx.propagate();
                 } else {
                     this.run(a.0, window, cx);
                 }
             }))
+            .on_action(|_: &crate::menus::Minimize, w, _| w.minimize_window())
+            .on_action(|_: &crate::menus::Zoom, w, _| w.zoom_window())
+            .on_action(|_: &crate::menus::FullScreen, w, _| w.toggle_fullscreen())
             .on_action(cx.listener(|this, a: &Switch, window, cx| this.activate(a.0, window, cx)))
             .child(self.title(cx))
             .child(
@@ -124,6 +129,7 @@ impl Render for Esu {
             )
             .child(self.status(cx))
             .children(self.palette(cx))
+            .children(self.about_box(cx))
     }
 }
 
@@ -132,14 +138,17 @@ impl Esu {
         let p = self.cur();
         TitleBar::new().h(px(40.)).child(
             div().flex().flex_1().items_center().justify_between().pr(px(10.))
-                .child(div().w(px(180.)).text_color(c(MUT)).truncate().child(p.map(|p| p.name.clone()).unwrap_or_else(|| "Esu IDE".into())))
+                .child(match &self.menu_bar {
+                    Some(b) => div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(b.clone()),
+                    None => div().w(px(180.)).text_color(c(MUT)).truncate().child(p.map(|p| p.name.clone()).unwrap_or_else(|| "Esu IDE".into())),
+                })
                 .child(
                     div().id("search-box").role(Role::Button).aria_label(t("Mở nhanh file")).w(px(420.)).h(px(26.)).flex().items_center().justify_center().gap(px(8.))
                         .rounded(px(6.)).bg(c(SIDE)).border_1().border_color(c(LINE)).text_color(c(MUT)).text_size(px(12.)).cursor_pointer()
                         .hover(|s| s.bg(c(HOVER)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, w, cx| this.run(Cmd::QuickOpen, w, cx)))
-                        .child(icon(I::Search, 13., MUT)).child(t("Tìm file hoặc gõ ⇧⌘P để chạy lệnh")),
+                        .child(icon(I::Search, 13., MUT)).child(keys(t("Tìm file hoặc gõ ⇧⌘P để chạy lệnh"))),
                 )
                 .child(
                     div().w(px(180.)).flex().justify_end().gap(px(4.))
@@ -169,16 +178,31 @@ impl Esu {
                 let waiting = p.chats().any(|c| c.waiting());
                 let label = SharedString::from(format!("{}, {}", p.name, p.profile.as_ref().map_or(t("chưa chọn tài khoản"), |a| &a.name)));
                 let used: u64 = p.ram.iter().sum();
-                div().flex().flex_col().items_center().gap(px(4.)).flex_none()
+                let (id, me) = (p.id, cx.entity().downgrade());
+                let row = SharedString::from(format!("rail-{id}"));
+                div().group(row.clone()).flex().flex_col().items_center().gap(px(4.)).flex_none()
                     .child(
                         div().id(("project", i)).role(Role::Button).aria_label(label.clone()).relative().size(px(40.)).rounded(px(9.)).flex().items_center().justify_center().cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
                             .map(|d| if on { d.bg(c(0x3a2a22)).border_2().border_color(c(ACC)) } else if asleep { d.border_1().border_dashed().border_color(c(0x59616a)).text_color(c(MUT)) } else { d.bg(c(0x2a2e34)).border_1().border_color(c(0x3a4048)) })
-                            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx))
+                            .when(self.rail_menu != Some(id), |d| d.tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| { this.rail_menu = Some(id); cx.notify() }))
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| if !over && this.rail_menu.take().is_some() { cx.notify() }))
                             .on_click(cx.listener(move |this, _, w, cx| this.activate(i, w, cx)))
                             .child(p.initials())
                             .children(self.account_colour(p).map(|k| div().absolute().right(px(-4.)).top(px(-4.)).size(px(11.)).rounded_full().bg(c(k)).border_2().border_color(c(DEEP))))
-                            .when(waiting, |d| d.child(div().absolute().left(px(-5.)).top(px(-5.)).size(px(14.)).rounded_full().bg(c(ACC)).text_color(c(0x1d0f08)).text_size(px(10.)).flex().items_center().justify_center().child("!"))),
+                            .when(waiting, |d| d.child(div().absolute().left(px(-5.)).top(px(-5.)).size(px(14.)).rounded_full().bg(c(ACC)).text_color(c(0x1d0f08)).text_size(px(10.)).flex().items_center().justify_center().child("!")))
+                            // Chỉ hiện khi rê chuột vào, để thanh dự án không rối.
+                            .child(div().id(("project-close", i)).role(Role::Button).aria_label(t("Đóng dự án")).absolute().right(px(-5.)).bottom(px(-5.)).size(px(17.)).rounded_full().flex().items_center().justify_center().bg(c(0x3a4048)).border_1().border_color(c(DEEP)).opacity(0.).group_hover(row, |s| s.opacity(1.)).hover(|s| s.bg(c(ACC)))
+                                .tooltip(|w, cx| component::tooltip::Tooltip::new(t("Đóng dự án")).build(w, cx))
+                                .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close_project(id, w, cx) }))
+                                .child(icon(I::X, 10., INK)))
+                            .context_menu(move |menu, _, _| {
+                                let (a, b) = (me.clone(), me.clone());
+                                menu.item(PopupMenuItem::new(t("Cho ngủ để giải phóng RAM")).disabled(asleep).on_click(move |_, _, cx| { let _ = a.update(cx, |this, cx| if let Some(ix) = this.projects.iter().position(|p| p.id == id) { this.sleep(ix, cx) }); }))
+                                    .separator()
+                                    .item(PopupMenuItem::new(t("Đóng dự án")).on_click(move |_, w, cx| { let _ = b.update(cx, |this, cx| this.close_project(id, w, cx)); }))
+                            }),
                     )
                     .child(div().text_size(px(10.)).text_color(c(MUT)).child(if asleep { t("Ngủ").into() } else if used > 0 { bytes(used) } else { t("Thức").to_string() }))
             }))
@@ -241,10 +265,14 @@ impl Esu {
                         .child(icon_button("new-file", I::FilePlus, t("Tạo file mới")).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::NewFile, w, cx))))
                         .child(icon_button("reload", I::RefreshCw, t("Nạp lại")).on_click(cx.listener(|this, _, w, cx| this.run(Cmd::RefreshTree, w, cx))))),
             )
-            .child(
-                uniform_list("tree", n, cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            .child(div().id("tree-box").flex_1().min_h_0().key_context("Explorer").track_focus(&self.tree_focus)
+                .on_action(cx.listener(|this, a: &OnFile, w, cx| this.on_file(a.0, w, cx)))
+                // Bấm vào chỗ trống là chọn thư mục dự án; bấm trúng dòng nào thì dòng đó chọn lại ngay sau đây.
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| { this.tree_pick = None; cx.notify() }))
+                .child(uniform_list("tree", n, cx.processor(|this, range: std::ops::Range<usize>, w, cx| {
                     let Some(p) = this.cur() else { return vec![] };
                     let open = p.file().map(|f| f.path.clone());
+                    let focused = this.tree_focus.is_focused(w);
                     range.filter_map(|i| {
                         let r = p.rows.get(i)?;
                         let (path, dir) = (r.path.clone(), r.is_dir);
@@ -258,8 +286,19 @@ impl Esu {
                         };
                         let bad = !dir && p.diagnostics.get(&r.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1));
                         let colour = if bad { RED } else { mark.map_or(INK, |m| m.1) };
-                        Some(row(("tree-row", i), open.as_ref() == Some(&r.path)).role(Role::TreeItem).aria_label(r.name.clone()).pl(px(10. + 12. * r.depth as f32))
-                            .on_click(cx.listener(move |this, _, w, cx| if dir { this.toggle_dir(path.clone(), cx) } else { this.open(&path, None, None, w, cx) }))
+                        let picked = this.tree_pick.as_ref() == Some(&r.path);
+                        let (left, right) = (r.path.clone(), r.path.clone());
+                        // Đã cắt, đang chờ dán.
+                        let cut = this.file_clip.as_ref().is_some_and(|(f, cut)| *cut && r.path.starts_with(f));
+                        Some(row(("tree-row", i), open.as_ref() == Some(&r.path)).role(Role::TreeItem).aria_label(r.name.clone()).pl(px(9. + 12. * r.depth as f32))
+                            .border_1().border_color(if picked { c(if focused { ACC } else { 0x474d55 }) } else { transparent_black() }).when(cut, |d| d.opacity(0.5))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, _| this.tree_pick = Some(left.clone())))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.tree_pick = Some(right.clone())))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| if dir { this.toggle_dir(path.clone(), cx) } else {
+                                this.open(&path, None, None, w, cx);
+                                // Bấm một lần thì vẫn đứng ở Explorer để dùng phím tắt; bấm đúp mới sang editor.
+                                if e.click_count() < 2 { w.focus(&this.tree_focus, cx) }
+                            }))
                             .gap(px(4.)).map(|d| if dir {
                                 let open = p.expanded.contains(&r.path);
                                 d.child(icon(if open { I::ChevronDown } else { I::ChevronRight }, 13., MUT)).child(folder_icon(&r.name, open, 14.))
@@ -267,7 +306,8 @@ impl Esu {
                             .child(div().flex_1().min_w_0().truncate().text_color(c(colour)).child(r.name.clone()))
                             .children(mark.filter(|m| m.0 != ' ').map(|(m, k)| div().text_size(px(11.)).text_color(c(k)).child(m.to_string()))))
                     }).collect()
-                })).flex_1(),
+                })).track_scroll(&self.tree_scroll).size_full())
+                .context_menu({ let me = cx.entity().downgrade(); move |menu, _, cx| match me.upgrade() { Some(e) => e.read(cx).file_menu(menu, cx), None => menu } }),
             )
             .into_any_element()
     }
@@ -315,7 +355,7 @@ impl Esu {
                             let col = h.text[..h.range.start].encode_utf16().count() as u32;
                             let style = HighlightStyle { background_color: Some(c(YEL).opacity(0.28)), ..Default::default() };
                             row(("hit", i), false).pl(px(30.)).on_click(cx.listener(move |this, _, w, cx| this.open(&full, Some((line, col)), None, w, cx)))
-                                .child(div().min_w_0().truncate().font_family(MONO).text_size(px(12.)).child(StyledText::new(h.text[cut..].to_string()).with_highlights([(h.range.start - cut..h.range.end - cut, style)])))
+                                .child(div().min_w_0().truncate().font_family(mono()).text_size(px(12.)).child(StyledText::new(h.text[cut..].to_string()).with_highlights([(h.range.start - cut..h.range.end - cut, style)])))
                         }
                     })
                 }).collect()
@@ -339,7 +379,7 @@ impl Esu {
                         .child(act("d-stop", I::Square, t("Dừng (⇧F5)"), Cmd::StopDebug, cx)))
                     .child(note(d.reason.clone())).child(heading(t("BIẾN")));
                 for (i, (depth, v)) in d.variables.iter().enumerate() {
-                    out = out.child(row(("var", i), false).pl(px(12. + 12. * *depth as f32)).font_family(MONO).text_size(px(12.))
+                    out = out.child(row(("var", i), false).pl(px(12. + 12. * *depth as f32)).font_family(mono()).text_size(px(12.))
                         .on_click(cx.listener(move |this, _, _, cx| this.expand_variable(i, cx)))
                         .child(if v.reference != 0 { icon(I::ChevronRight, 11., MUT).into_any_element() } else { div().w(px(11.)).flex_none().into_any_element() })
                         .child(div().flex_none().text_color(c(BLUE)).child(v.name.clone())).child(div().min_w_0().truncate().text_color(c(MUT)).child(v.value.clone())));
@@ -403,12 +443,13 @@ impl Esu {
         if p.tabs.is_empty() {
             return self.welcome(cx);
         }
-        let tabs = div().id("tabs").h(px(36.)).flex_none().flex().bg(c(DEEP)).border_b_1().border_color(c(LINE)).overflow_x_scroll().children(p.tabs.iter().enumerate().map(|(i, x)| {
-            let on = i == p.tab;
+        let (at, side) = (p.main_ix(), p.split_ix());
+        let strip = |i: usize, on: bool, cx: &mut Cx| {
+            let x = &p.tabs[i];
             let (name, colour, dirty) = match x {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
                 Tab::Image(i) => (name_of(&i.path), INK, false),
-                Tab::Diff(d) => (format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }), INK, false),
+                Tab::Diff(d) => (if let Some(a) = &d.against { format!("{} ↔ {}", name_of(a), name_of(&d.path)) } else { format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }) }, INK, false),
                 Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
             div().id(("tab", i)).role(Role::Tab).aria_label(name.clone()).h_full().flex_none().flex().items_center().gap(px(8.)).pl(px(14.)).pr(px(6.)).border_r_1().border_color(c(LINE)).cursor_pointer().relative()
@@ -420,8 +461,43 @@ impl Esu {
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
                     .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close(i, w, cx) })))
-        }));
-        let body = match &p.tabs[p.tab.min(p.tabs.len() - 1)] {
+        };
+        let all: Vec<_> = (0..p.tabs.len()).filter(|i| Some(*i) != side).map(|i| strip(i, i == at, cx)).collect();
+        let bar = |id: &'static str| div().id(id).h(px(36.)).flex_none().flex().bg(c(DEEP)).border_b_1().border_color(c(LINE)).overflow_x_scroll();
+        let tabs = bar("tabs").children(all);
+        let right = side.map(|i| {
+            let tab = strip(i, true, cx);
+            div().id("split-right").flex_1().min_w_0().h_full().flex().flex_col().border_l_1().border_color(c(LINE))
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| if let Some(p) = this.cur_mut() && p.tab != i && i < p.tabs.len() { (p.left, p.tab) = (p.main_ix(), i); cx.notify() }))
+                .child(bar("tabs-right").child(tab).child(div().flex_1())
+                    .child(icon_button("unsplit", I::PanelRightClose, t("Gộp về một khung")).on_click(cx.listener(|this, _, w, cx| { if let Some(p) = this.cur_mut() { p.split = None } this.focus_tab(w, cx); cx.notify() }))))
+                .child(div().flex_1().min_h_0().child(self.file_body(i, cx)))
+        });
+        let body = match &p.tabs[at] {
+            Tab::File(_) | Tab::Image(_) => self.file_body(at, cx),
+            Tab::Diff(_) => self.diff(cx),
+            Tab::Page(Page::Security) => self.security_page(cx),
+            Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
+            Tab::Page(Page::Overview) => self.overview(cx),
+            Tab::Page(page @ (Page::Graph | Page::Agents)) => {
+                let l = self.layout;
+                let width = f32::from(window.viewport_size().width) - RAIL - if self.side_open { l.side } else { 0. } - if self.chat_open { l.chat } else { 0. };
+                let width = if side.is_some() { width / 2. } else { width };
+                if *page == Page::Graph { self.graph_page(width, cx) } else { self.agent_graph(width, cx) }
+            }
+            Tab::Page(Page::Processes) => self.processes(cx),
+            Tab::Page(Page::Settings) => self.settings(cx),
+            Tab::Page(Page::Extensions) => self.extensions_page(cx),
+            Tab::Page(Page::Report(n, m)) => self.report_page(n.clone(), m.clone()),
+        };
+        let main = div().id("split-left").flex_1().min_w_0().h_full().flex().flex_col().child(tabs).child(div().flex_1().min_h_0().child(body))
+            .when(side.is_some(), |d| d.capture_any_mouse_down(cx.listener(|this, _, _, cx| if let Some(p) = this.cur_mut() && p.split_ix() == Some(p.tab) { p.tab = p.main_ix(); cx.notify() })));
+        div().size_full().flex().child(main).children(right).into_any_element()
+    }
+
+    fn file_body(&self, i: usize, cx: &mut Cx) -> AnyElement {
+        let Some(p) = self.cur() else { return div().into_any_element() };
+        match &p.tabs[i] {
             Tab::File(f) => {
                 let crumbs = p.rel(&f.path).components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("  ›  ");
                 let (path, conflict) = (f.path.clone(), f.conflict);
@@ -433,32 +509,26 @@ impl Esu {
                             cx.notify();
                         })))))
                     .when(f.plain, |d| d.child(note(t("File lớn: đã tắt tô màu và language server để nhẹ máy.")).flex_none()))
-                    .child(div().flex_1().min_h_0().child(Editor::new(&f.editor).h(relative(1.)).appearance(false).bordered(false)))
+                    .child(div().flex_1().min_h_0().capture_action(cx.listener({
+                        // Tab chọn gợi ý như Enter; bảng gợi ý của editor chỉ nhận Enter.
+                        let editor = f.editor.clone();
+                        move |_, _: &IndentInline, window, cx| if editor.read(cx).completion_menu_state().open {
+                            cx.stop_propagation();
+                            window.defer(cx, |window, cx| if let Ok(k) = Keystroke::parse("enter") { window.dispatch_keystroke(k, cx); });
+                        }
+                    })).child(Editor::new(&f.editor).h(relative(1.)).appearance(false).bordered(false)))
                     .into_any_element()
             }
-            Tab::Diff(_) => self.diff(cx),
             Tab::Image(i) => div().size_full().p(px(16.)).flex().items_center().justify_center()
                 .child(img(i.image.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain).with_fallback(|| note(t("Không đọc được ảnh này.")).into_any_element())).into_any_element(),
-            Tab::Page(Page::Security) => self.security_page(cx),
-            Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
-            Tab::Page(Page::Overview) => self.overview(cx),
-            Tab::Page(page @ (Page::Graph | Page::Agents)) => {
-                let l = self.layout;
-                let width = f32::from(window.viewport_size().width) - RAIL - if self.side_open { l.side } else { 0. } - if self.chat_open { l.chat } else { 0. };
-                if *page == Page::Graph { self.graph_page(width, cx) } else { self.agent_graph(width, cx) }
-            }
-            Tab::Page(Page::Processes) => self.processes(cx),
-            Tab::Page(Page::Settings) => self.settings(cx),
-            Tab::Page(Page::Extensions) => self.extensions_page(cx),
-            Tab::Page(Page::Report(n, m)) => self.report_page(n.clone(), m.clone()),
-        };
-        div().size_full().flex().flex_col().child(tabs).child(div().flex_1().min_h_0().child(body)).into_any_element()
+            _ => div().into_any_element(),
+        }
     }
 
     fn welcome(&self, cx: &mut Cx) -> AnyElement {
         let line = |id: &'static str, t: &'static str, k: &'static str, cmd: Cmd, cx: &mut Cx| {
             div().id(id).role(Role::Button).aria_label(t).w(px(320.)).h(px(34.)).px(px(12.)).flex().items_center().justify_between().rounded(px(6.)).cursor_pointer().hover(|s| s.bg(c(SIDE)))
-                .on_click(cx.listener(move |this, _, w, cx| this.run(cmd, w, cx))).child(t).child(div().text_color(c(MUT)).child(k))
+                .on_click(cx.listener(move |this, _, w, cx| this.run(cmd, w, cx))).child(t).child(div().text_color(c(MUT)).child(keys(k)))
         };
         div().size_full().flex().flex_col().items_center().justify_center().gap(px(4.))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).pb(px(14.)).child(self.cur().map(|p| p.name.clone()).unwrap_or_else(|| "Esu IDE".into())))
@@ -469,7 +539,7 @@ impl Esu {
     }
 
     fn diff(&mut self, cx: &mut Cx) -> AnyElement {
-        let Some(Tab::Diff(d)) = self.cur().and_then(|p| p.tabs.get(p.tab)) else { return div().into_any_element() };
+        let Some(Tab::Diff(d)) = self.cur().and_then(|p| p.tabs.get(p.main_ix())) else { return div().into_any_element() };
         if d.hunks.is_empty() {
             return note(t("Không còn thay đổi để hiện, hoặc file là nhị phân.")).pt(px(20.)).into_any_element();
         }
@@ -490,8 +560,8 @@ impl Esu {
         }
         let n = rows.len();
         uniform_list("diff", n, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-            let Some(Tab::Diff(d)) = this.cur().and_then(|p| p.tabs.get(p.tab)) else { return vec![] };
-            let (staged, old) = (d.staged, d.commit.is_some());
+            let Some(Tab::Diff(d)) = this.cur().and_then(|p| p.tabs.get(p.main_ix())) else { return vec![] };
+            let (staged, old) = (d.staged, d.commit.is_some() || d.against.is_some());
             range.filter_map(|i| {
                 let (h, l, a, b) = *rows.get(i)?;
                 let hunk = d.hunks.get(h)?;
@@ -500,7 +570,7 @@ impl Esu {
                         let (h1, h2) = (hunk.clone(), hunk.clone());
                         let (repo, repo2) = (d.repo.clone(), d.repo.clone());
                         div().id(("dl", i)).h(px(30.)).w_full().flex().items_center().gap(px(8.)).px(px(14.)).bg(c(SIDE)).border_t_1().border_color(c(LINE))
-                            .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c(MUT)).child(hunk.header.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(px(12.)).text_color(c(MUT)).child(hunk.header.clone()))
                             .when(!staged && !old, |d| d.child(button(("discard", i), t("Bỏ đoạn này"), false).h(px(22.)).on_click(cx.listener(move |this, _, w, cx| this.discard(repo.clone(), h1.clone(), w, cx)))))
                             .when(!old, |d| d.child(button(("hunk", i), if staged { t("Bỏ stage") } else { t("Stage đoạn này") }, false).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
                                 let h = h2.clone();
@@ -512,7 +582,7 @@ impl Esu {
                         let (sign, text) = s.split_at(s.chars().next().map_or(0, char::len_utf8));
                         let k = match sign { "+" => Some(GRN), "-" => Some(RED), _ => None };
                         let num = |n: u32| div().w(px(46.)).flex_none().text_color(c(0x868e97)).flex().justify_end().child(if n > 0 { n.to_string() } else { String::new() });
-                        div().id(("dl", i)).h(px(30.)).max_h(px(30.)).w_full().flex().items_center().font_family(MONO).text_size(px(13.)).when_some(k, |d, k| d.bg(c(k).opacity(0.11)))
+                        div().id(("dl", i)).h(px(30.)).max_h(px(30.)).w_full().flex().items_center().font_family(mono()).text_size(px(13.)).when_some(k, |d, k| d.bg(c(k).opacity(0.11)))
                             .child(num(a)).child(num(b)).child(div().w(px(24.)).flex_none().flex().justify_center().text_color(c(k.unwrap_or(MUT))).child(sign.to_string()))
                             .child(div().whitespace_nowrap().child(text.replace('\t', "    ")))
                     }
@@ -662,7 +732,7 @@ impl Esu {
         let part = (total as f32 / budget as f32).min(1.);
         div().id("proc-page").size_full().overflow_y_scroll().p(px(20.))
             .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(t("Tiến trình và RAM")))
-            .child(div().py(px(8.)).text_color(c(MUT)).child(tr!("Đang dùng {} trên ngân sách {}. Đo bằng physical footprint, giống cột Memory của Activity Monitor.", bytes(total), bytes(budget))))
+            .child(div().py(px(8.)).text_color(c(MUT)).child(if cfg!(target_os = "macos") { tr!("Đang dùng {} trên ngân sách {}. Đo bằng physical footprint, giống cột Memory của Activity Monitor.", bytes(total), bytes(budget)) } else { tr!("Đang dùng {} trên ngân sách {}.", bytes(total), bytes(budget)) }))
             .child(div().h(px(6.)).w(px(420.)).mb(px(16.)).rounded(px(3.)).bg(c(LINE)).child(div().h_full().rounded(px(3.)).w(relative(part)).bg(c(if part > 0.9 { RED } else { GRN }))))
             .child(line().text_color(c(MUT)).text_size(px(12.)).child(div().flex_1().child(t("Dự án"))).child(cell(t("Ngôn ngữ").into())).child(cell("Claude".into())).child(cell("Terminal, debug".into())).child(cell(t("Tổng").into())).child(cell(t("Trạng thái").into())).child(div().w(px(90.))))
             .child(line().child(div().flex_1().child(t("Esu IDE (cửa sổ)"))).child(cell(String::new())).child(cell(String::new())).child(cell(String::new())).child(cell(bytes(self.shell_ram))).child(cell(t("Đang chạy").into())).child(div().w(px(90.))))
@@ -708,7 +778,7 @@ impl Esu {
                 let text = p.debug.as_ref().map(|d| d.output.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| t("Chưa có đầu ra.").into());
                 let n = text.lines().count();
                 let tail: Vec<String> = text.lines().skip(n.saturating_sub(1000)).map(str::to_string).collect();
-                div().id("dbg-out").size_full().overflow_y_scroll().p(px(10.)).font_family(MONO).text_size(px(12.)).children(tail.into_iter().map(|l| div().min_h(px(17.)).child(l))).into_any_element()
+                div().id("dbg-out").size_full().overflow_y_scroll().p(px(10.)).font_family(mono()).text_size(px(12.)).children(tail.into_iter().map(|l| div().min_h(px(17.)).child(l))).into_any_element()
             }
             Panel::Problems => {
                 let rows: Vec<(PathBuf, u32, u32, u64, String)> = p.diagnostics.iter().flat_map(|(f, d)| d.1.iter().map(|x| (f.clone(), x.line, x.column, x.severity, x.message.replace('\n', " ")))).collect();
@@ -739,6 +809,8 @@ impl Esu {
         let file = p.and_then(Project::file).map(|f| {
             let at = f.editor.read(cx).cursor_position();
             let server = f.doc.as_ref().map(|d| d.client.program).unwrap_or(match esu_core::lsp::availability(f.language) { esu_core::lsp::Availability::Missing { .. } => t("thiếu language server"), _ => "" });
+            let ask = f.doc.is_none() && !server.is_empty();
+            let server = div().id("st-lsp").when(ask, |d| d.role(Role::Button).aria_label(server).cursor_pointer().hover(|s| s.text_color(c(INK))).on_click(cx.listener(|this, _, w, cx| this.language_server(w, cx)))).child(server);
             div().flex().items_center().gap(px(14.)).child(tr!("Dòng {}, cột {}", at.line + 1, at.character + 1)).child(files::language(&f.path)).child(server)
         });
         let ram = self.total_ram();
@@ -754,7 +826,7 @@ impl Esu {
     fn palette(&self, cx: &mut Cx) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let n = p.shown.len();
-        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::Market | Mode::NewAccount | Mode::NewBranch);
+        let free = matches!(p.mode, Mode::Line | Mode::Rename | Mode::NewFile | Mode::NewFolder | Mode::RenameFile | Mode::Market | Mode::NewAccount | Mode::NewBranch);
         let list = uniform_list("palette-list", n, cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             let Some(p) = &this.palette else { return vec![] };
             range.filter_map(|i| {

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Ngôn ngữ (tên của `files::language`), chương trình, tham số, cách cài.
-const SERVERS: [(&[&str], &str, &[&str], &str); 13] = [
+const SERVERS: [(&[&str], &str, &[&str], &str); 24] = [
     (&["rust"], "rust-analyzer", &[], "rustup component add rust-analyzer"),
     (&["go"], "gopls", &[], "go install golang.org/x/tools/gopls@latest"),
     (&["typescript", "tsx", "javascript"], "typescript-language-server", &["--stdio"], "npm i -g typescript typescript-language-server"),
@@ -23,7 +23,18 @@ const SERVERS: [(&[&str], &str, &[&str], &str); 13] = [
     (&["json"], "vscode-json-language-server", &["--stdio"], "npm i -g vscode-langservers-extracted"),
     (&["html"], "vscode-html-language-server", &["--stdio"], "npm i -g vscode-langservers-extracted"),
     (&["css"], "vscode-css-language-server", &["--stdio"], "npm i -g vscode-langservers-extracted"),
+    (&["dart"], "dart", &["language-server"], "brew install dart-sdk"),
+    (&["csharp"], "csharp-ls", &[], "dotnet tool install --global csharp-ls"),
+    (&["ruby"], "solargraph", &["stdio"], "gem install solargraph"),
+    (&["lua"], "lua-language-server", &[], "brew install lua-language-server"),
+    (&["svelte"], "svelteserver", &["--stdio"], "npm i -g svelte-language-server"),
     (&["bash"], "bash-language-server", &["start"], "npm i -g bash-language-server"),
+    (&["yaml"], "yaml-language-server", &["--stdio"], "npm i -g yaml-language-server"),
+    (&["toml"], "taplo", &["lsp", "stdio"], "brew install taplo"),
+    (&["zig"], "zls", &[], "brew install zls"),
+    (&["elixir"], "elixir-ls", &[], "brew install elixir-ls"),
+    (&["haskell"], "haskell-language-server-wrapper", &["--lsp"], "brew install haskell-language-server"),
+    (&["scala"], "metals", &[], "brew install metals"),
 ];
 
 struct Spec {
@@ -70,7 +81,7 @@ pub fn extra_language(suffix: &str) -> Option<&'static str> {
 
 /// Server có sẵn được ưu tiên: extension thêm ngôn ngữ mới, không thay cái đang chạy.
 fn spec(language: &str) -> Option<Spec> {
-    SERVERS.iter().find(|s| s.0.contains(&language)).map(|s| Spec { program: s.1, args: s.2, install: s.3 }).or_else(|| {
+    SERVERS.iter().find(|s| s.0.contains(&language)).map(|s| Spec { program: s.1, args: s.2, install: if s.1 == "clangd" && cfg!(windows) { "winget install LLVM.LLVM" } else if s.1 == "clangd" && cfg!(target_os = "linux") { "sudo apt install clangd" } else { s.3 } }).or_else(|| {
         EXTRA.read().unwrap().iter().find(|e| e.language == language).map(|e| Spec { program: e.program, args: e.args, install: e.install })
     })
 }
@@ -111,9 +122,11 @@ pub struct Client {
 }
 
 pub fn uri(path: &Path) -> String {
-    let mut out = String::from("file://");
+    let mut out = String::from(if cfg!(windows) { "file:///" } else { "file://" });
     for b in path.as_os_str().as_encoded_bytes() {
         match b {
+            b'\\' if cfg!(windows) => out.push('/'),
+            b':' if cfg!(windows) => out.push(':'),
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -122,8 +135,7 @@ pub fn uri(path: &Path) -> String {
 }
 
 pub fn from_uri(uri: &str) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    let s = uri.strip_prefix("file://")?.as_bytes();
+    let s = uri.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" })?.as_bytes();
     let mut out = vec![];
     let mut i = 0;
     while i < s.len() {
@@ -139,7 +151,15 @@ pub fn from_uri(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    #[cfg(unix)]
+    return Some(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out)));
+    #[cfg(not(unix))]
+    String::from_utf8(out).ok().map(|s| {
+        // Máy chủ ngôn ngữ hay viết thường chữ ổ đĩa; IDE so đường dẫn theo từng ký tự.
+        let mut s = s.replace('/', "\\");
+        if s.as_bytes().get(1) == Some(&b':') { s[..1].make_ascii_uppercase() }
+        s.into()
+    })
 }
 
 impl Client {
@@ -194,20 +214,26 @@ impl Client {
         })?);
         *slot.lock().unwrap() = Some(peer.clone());
         let c = Self { program, peer: peer.clone(), waiting, next: 1.into(), queue: queue.clone() };
+        // Gợi ý cả những tên chưa import, kèm dòng import.
+        let options = if program == "typescript-language-server" { json!({"preferences": {"includeCompletionsForModuleExports": true, "includeCompletionsForImportStatements": true, "includeCompletionsWithInsertText": true}}) } else { json!({}) };
         let init = json!({
+            "initializationOptions": options,
             "processId": std::process::id(),
             "rootUri": uri(root),
             "workspaceFolders": [{"uri": uri(root), "name": root.file_name().map(|n| n.to_string_lossy())}],
             "capabilities": {
                 "textDocument": {
                     "synchronization": {"didSave": true},
-                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["markdown", "plaintext"]}},
+                    "completion": {"contextSupport": true, "completionItem": {
+                        "snippetSupport": false, "documentationFormat": ["markdown", "plaintext"], "labelDetailsSupport": true,
+                        "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}
+                    }},
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
                     "definition": {"linkSupport": true},
                     "references": {}, "formatting": {}, "documentSymbol": {}, "rename": {},
                     "publishDiagnostics": {"relatedInformation": false}
                 },
-                "workspace": {"configuration": true, "workspaceFolders": true},
+                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}, "configuration": true, "workspaceFolders": true},
                 "general": {"positionEncodings": ["utf-16"]}
             }
         });
@@ -267,6 +293,13 @@ impl Client {
 
     pub fn saved(&self, path: &Path) {
         self.notify("textDocument/didSave", json!({"textDocument":{"uri":uri(path)}}));
+    }
+
+    /// File đổi ngoài editor (Claude, git…): không báo thì server vẫn nghĩ theo bản cũ.
+    pub fn watched(&self, changed: &[(PathBuf, u8)]) {
+        if changed.is_empty() { return }
+        let v: Vec<_> = changed.iter().take(2000).map(|(p, k)| json!({"uri": uri(p), "type": k})).collect();
+        self.notify("workspace/didChangeWatchedFiles", json!({"changes": v}));
     }
 
     pub fn close(&self, path: &Path) {

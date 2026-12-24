@@ -2,7 +2,7 @@
 use crate::chat::{Menu, ModelMenu, Past};
 use crate::ext::Market;
 use crate::i18n::{t, tr};
-use crate::language::Doc;
+use crate::language::{Assist, Doc};
 use crate::project::*;
 use crate::term_view::TermView;
 use crate::ui;
@@ -29,8 +29,40 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static STARTED_FROM: OnceLock<(PathBuf, (u64, u64))> = OnceLock::new();
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    path.metadata().ok().map(|m| (m.dev(), m.ino()))
+    #[cfg(unix)]
+    return path.metadata().ok().map(|m| { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) });
+    // Windows không cho thay file đang chạy.
+    #[cfg(not(unix))]
+    { let _ = path; None }
+}
+
+/// Gắn bộ nhắc lệnh vào editor.
+fn plug(a: Rc<Assist>, editor: &Entity<EditorState>, cx: &mut Context<Esu>) {
+    let this = cx.weak_entity();
+    editor.update(cx, |e, _| {
+        let l = e.lsp_mut();
+        l.completion_menu.max_width = px(460.);
+        // Chữ đang gõ có thể mang dấu mở đầu, như `.` hay `/`.
+        l.set_completion_highlighter(Rc::new(|q, i| gpui_kit::component::input::highlight_characters(q.trim_start_matches(['.', ':', '>', '<', '/', '"', '\'']), i)));
+        l.completion_provider = Some(a.clone());
+        l.hover_provider = Some(a.clone());
+        l.definition_provider = Some(a);
+        l.show_document = Some(Rc::new(move |s, window, cx| {
+            let Some(path) = lsp::from_uri(s.uri.as_str()) else { return false };
+            let at = s.selection.map(|r| (r.start.line, r.start.character));
+            let this = this.clone();
+            // Editor đang được cập nhật ở đây, nên mở file ở lượt sau.
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.open(&path, at, None, window, cx));
+            });
+            true
+        }));
+    });
+}
+
+/// Bộ tô màu dùng cho một ngôn ngữ; Vue và Svelte tô như HTML.
+fn paint(language: &'static str) -> &'static str {
+    match language { "vue" | "svelte" => "html", l => l }
 }
 
 fn image_format(path: &Path) -> Option<ImageFormat> {
@@ -53,9 +85,9 @@ pub fn remember_executable() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, Format, Rename, References,
+    QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
-    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, SleepProject, RemoveProject,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
     OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode,
 }
@@ -69,7 +101,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 61] = [
+pub const COMMANDS: [(Cmd, &str, &str); 68] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -82,8 +114,12 @@ pub const COMMANDS: [(Cmd, &str, &str); 61] = [
     (Cmd::PrevTab, "Tab trước", "ctrl-shift-tab"),
     (Cmd::GotoLine, "Đi tới dòng", "ctrl-g"),
     (Cmd::Symbols, "Đi tới ký hiệu trong file", "cmd-shift-o"),
+    (Cmd::AllSymbols, "Đi tới ký hiệu trong dự án", "cmd-t"),
+    (Cmd::Suggest, "Nhắc lệnh tại con trỏ", "ctrl-space"),
     (Cmd::Format, "Định dạng file", "shift-alt-f"),
     (Cmd::Rename, "Đổi tên ký hiệu", "f2"),
+    (Cmd::UndoRename, "Hoàn tác đổi tên", ""),
+    (Cmd::LanguageServers, "Cài language server cho dự án", ""),
     (Cmd::References, "Tìm mọi nơi dùng", "shift-f12"),
     (Cmd::Explorer, "Xem: Explorer", "cmd-shift-e"),
     (Cmd::Search, "Xem: Tìm trong dự án", "cmd-shift-f"),
@@ -118,18 +154,21 @@ pub const COMMANDS: [(Cmd, &str, &str); 61] = [
     (Cmd::InstallExt, "Extension: Cài từ file .esuext", ""),
     (Cmd::AddMarket, "Extension: Thêm marketplace", ""),
     (Cmd::Language, "Cài đặt: Đổi ngôn ngữ", ""),
+    (Cmd::About, "Trợ giúp: Thông tin về Esu IDE", ""),
+    (Cmd::Licenses, "Trợ giúp: Phần mềm đi kèm", ""),
     (Cmd::Theme, "Cài đặt: Đổi bộ màu", ""),
     (Cmd::Branch, "Git: Chuyển nhánh", ""),
     (Cmd::NewBranch, "Git: Tạo nhánh mới", ""),
     (Cmd::Graph, "Git: Xem graph", ""),
     (Cmd::AgentGraph, "Claude: Xem sơ đồ agent", ""),
     (Cmd::SleepProject, "Dự án: Cho ngủ", ""),
-    (Cmd::RemoveProject, "Dự án: Bỏ khỏi danh sách", ""),
+    (Cmd::RemoveProject, "Dự án: Đóng", "cmd-shift-w"),
     (Cmd::RefreshTree, "Explorer: Nạp lại", ""),
     (Cmd::StartDebug, "Debug: Bắt đầu hoặc chạy tiếp", "f5"),
     (Cmd::StopDebug, "Debug: Dừng", "shift-f5"),
     (Cmd::StepOver, "Debug: Bước qua", "f10"),
     (Cmd::StepIn, "Debug: Bước vào", "f11"),
+    (Cmd::StepOut, "Debug: Bước ra", "shift-f11"),
     (Cmd::Breakpoint, "Debug: Bật/tắt điểm dừng ở dòng này", "f9"),
 ];
 
@@ -167,6 +206,9 @@ pub enum Pick {
     Ext(String, String),
     Language(String),
     Theme(String),
+    OpenWith(PathBuf, crate::file_menu::With),
+    /// Kho, file tính từ kho, và commit; không có commit là thay đổi chưa commit.
+    Diff(PathBuf, PathBuf, Option<(String, Option<String>)>),
     /// Chỉ để xem.
     None,
 }
@@ -175,9 +217,13 @@ pub enum Pick {
 pub enum Mode {
     Pick,
     Files,
+    /// Ký hiệu của cả dự án, tìm lại theo từng chữ gõ.
+    Symbols,
     Line,
     Rename,
     NewFile,
+    NewFolder,
+    RenameFile,
     Market,
     NewAccount,
     NewBranch,
@@ -223,6 +269,8 @@ pub struct Esu {
     pub profiles: Vec<Profile>,
     pub sign_ins: std::collections::HashMap<PathBuf, account::SignIn>,
     pub claude: Option<PathBuf>,
+    /// Lần đổi tên gần nhất, để hoàn tác được trên mọi file.
+    pub renamed: Option<crate::inspect::Renamed>,
     pub projects: Vec<Project>,
     pub active: usize,
     pub side: Side,
@@ -245,6 +293,18 @@ pub struct Esu {
     pub focus: FocusHandle,
     pub(crate) tx: async_channel::Sender<(u64, Msg)>,
     pub menu: Option<Menu>,
+    /// Dự án vừa bấm chuột phải: ẩn chú thích để không đè lên menu.
+    pub rail_menu: Option<u64>,
+    /// Dòng đang chọn trong Explorer, file chờ so sánh, và file đang cắt hoặc chép (cắt là `true`).
+    pub tree_pick: Option<PathBuf>,
+    pub tree_focus: FocusHandle,
+    pub tree_scroll: UniformListScrollHandle,
+    pub compare: Option<PathBuf>,
+    pub file_clip: Option<(PathBuf, bool)>,
+    /// Bảng thông tin phiên bản đang mở.
+    pub about: bool,
+    pub about_copied: bool,
+    pub menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
     /// Bảng chọn model đang mở.
     pub models_menu: Option<ModelMenu>,
     /// Bảng lịch sử phiên.
@@ -332,17 +392,13 @@ fn is_program(p: &Path) -> bool {
 }
 
 /// Công cụ đi kèm bản đóng gói. Bản chạy từ mã nguồn thì không có.
-fn bundled(name: &str) -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources").join(name)).filter(|f| f.is_file())
-}
-
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 impl Esu {
     pub fn new(open: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let home = esu_core::os::home();
         let dir = std::env::var_os("ESU_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| Store::default_dir(&home));
         let store = Store::open(dir).expect("Không tạo được thư mục dữ liệu của Esu IDE");
         let saved = store.load();
@@ -428,11 +484,12 @@ impl Esu {
             commit_input,
             chat_input,
             message: None,
+            renamed: None,
             shell_ram: 0,
             updating: false,
             focus: cx.focus_handle(),
             tx,
-            menu: None,
+            menu: None, rail_menu: None, tree_pick: None, tree_focus: cx.focus_handle(), tree_scroll: Default::default(), compare: None, file_clip: None, about: false, about_copied: false, menu_bar: crate::menus::bar(cx),
             models_menu: None,
             past: None,
             chat_tabs: ScrollHandle::new(),
@@ -555,7 +612,7 @@ impl Esu {
     // ---- Dự án ----
 
     pub fn add(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(root) = path.canonicalize() else { return self.say(tr!("Không mở được {}", path.display()), true, cx) };
+        let Ok(root) = esu_core::os::canonical(path) else { return self.say(tr!("Không mở được {}", path.display()), true, cx) };
         if !root.is_dir() {
             return self.say(t("Hãy chọn một thư mục"), true, cx);
         }
@@ -590,6 +647,8 @@ impl Esu {
         let asleep = p.state == State::Asleep;
         p.state = State::Awake;
         if asleep {
+            self.reindex(ix, cx);
+            let p = &mut self.projects[ix];
             p.tasks = tasks::detect(&p.root);
             p.list();
             let saved = p.saved.clone();
@@ -682,6 +741,22 @@ impl Esu {
         cx.background_executor().spawn(async move { drop(gone) }).detach();
     }
 
+    /// Đóng dự án: dừng mọi thứ của nó và bỏ khỏi thanh dự án. Thư mục trên máy giữ nguyên.
+    pub fn close_project(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.projects.iter().position(|p| p.id == id) else { return };
+        let p = &self.projects[ix];
+        let mut busy = vec![];
+        if p.chats().any(|c| c.working()) { busy.push(t("Claude đang làm việc")) }
+        if p.terms.iter().any(|x| { let v = x.1.read(cx); !v.exited && v.term.busy() }) { busy.push(t("terminal đang chạy lệnh")) }
+        if p.debug.is_some() { busy.push(t("đang debug")) }
+        if busy.is_empty() { return self.remove(ix, window, cx) }
+        let r = window.prompt(PromptLevel::Warning, &tr!("Đóng dự án {}?", p.name), Some(&tr!("Trong dự án này: {}. Đóng thì các việc đó dừng lại. Thư mục trên máy không bị xoá.", busy.join(", "))), &[t("Huỷ"), t("Đóng dự án")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if r.await != Ok(1) { return }
+            let _ = this.update_in(cx, |this, window, cx| if let Some(ix) = this.projects.iter().position(|p| p.id == id) { this.remove(ix, window, cx) });
+        }).detach();
+    }
+
     fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let p = &self.projects[ix];
         let dirty = p.tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty)) || (p.state == State::Asleep && p.saved.tabs.iter().any(|t| t.draft.is_some()));
@@ -690,6 +765,7 @@ impl Esu {
         }
         self.stash(cx);
         let old = self.projects.remove(ix);
+        self.say(tr!("Đã đóng {}. Thư mục trên máy vẫn còn, bấm + để mở lại.", old.name), false, cx);
         self.retire(old, cx);
         // Bỏ dự án đứng trước thì dự án đang xem lùi một chỗ.
         self.active = (self.active - usize::from(ix < self.active)).min(self.projects.len().saturating_sub(1));
@@ -720,7 +796,7 @@ impl Esu {
             let language = if loaded.plain { "text" } else { files::language(path) };
             let dirty = draft.as_ref().is_some_and(|d| *d != loaded.text);
             let text = draft.unwrap_or(loaded.text);
-            let editor = cx.new(|cx| EditorState::new(window, cx).language(language).soft_wrap(false).default_value(text));
+            let editor = cx.new(|cx| EditorState::new(window, cx).language(paint(language)).soft_wrap(false).default_value(text));
             let target = path.to_path_buf();
             let events = cx.subscribe_in(&editor, window, move |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
@@ -731,12 +807,13 @@ impl Esu {
             let lines = editor.read(cx).text().lines_len();
             let p = &mut self.projects[ix];
             p.tabs.push(Tab::File(Box::new(FileTab {
-                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, doc: None, sync: None, marks, touched: None,
+                path: path.into(), lines, editor, language, seen: loaded.modified, dirty, plain: loaded.plain, conflict: false, served: false, doc: None, sync: None, marks, touched: None,
                 _events: events,
             })));
             p.tab = p.tabs.len() - 1;
             self.attach(ix, path, cx);
             self.mark(ix, path, cx);
+            self.recheck(ix, Some(path.into()), cx);
             self.ext_event("open", path, window, cx);
         }
         if let (Some((l, c)), Some(f)) = (at, self.projects[ix].file()) {
@@ -815,6 +892,7 @@ impl Esu {
     pub(crate) fn edited(&mut self, path: &Path, cx: &mut Context<Self>) {
         let mut moved = vec![];
         for (ix, p) in self.projects.iter_mut().enumerate() {
+            let (id, symbols) = (p.id, p.symbols.clone());
             let Some(f) = p.find(path) else { continue };
             f.dirty = true;
             if f.touched.take().is_some() {
@@ -824,12 +902,16 @@ impl Esu {
             let (at, lines) = (e.cursor_position().line as usize, e.text().lines_len());
             let old = std::mem::replace(&mut f.lines, lines);
             let blank = lines > old && e.text().slice_line(at.saturating_sub(lines - old)).to_string().trim().is_empty();
-            if let Some(d) = f.doc.clone() {
-                d.touch();
-                let editor = f.editor.clone();
-                f.sync = Some(cx.spawn(async move |_, cx| {
+            let (doc, editor, file) = (f.doc.clone(), f.editor.clone(), path.to_path_buf());
+            if !f.plain {
+                f.sync = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(250)).await;
-                    cx.update(|cx| d.sync(editor.read(cx).text()));
+                    let text = cx.update(|cx| { let e = editor.read(cx); if let Some(d) = &doc { d.sync(e.text()) } e.text().clone() });
+                    // Để file khác thấy ngay hàm vừa viết, dù chưa lưu.
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    let f = file.clone();
+                    cx.background_executor().spawn(async move { symbols.edit(&f, &text.to_string()) }).await;
+                    let _ = this.update(cx, |this, cx| if let Some(ix) = this.projects.iter().position(|p| p.id == id) { this.recheck(ix, Some(file), cx) });
                 }));
             }
             if old != lines && let Some(set) = p.breakpoints.get_mut(path).filter(|s| !s.is_empty()) {
@@ -852,9 +934,12 @@ impl Esu {
             return;
         }
         let (language, editor) = (f.language, f.editor.clone());
+        // Chỉ mục của dự án nhắc lệnh cho mọi ngôn ngữ; language server thêm vào sau nếu có.
+        self::plug(Rc::new(Assist { index: p.symbols.clone(), doc: None, path: path.into(), language }), &editor, cx);
         let program = match lsp::availability(language) {
             lsp::Availability::Unsupported => return,
             lsp::Availability::Missing { program, install } => {
+                p.absent.insert(program);
                 p.missing.entry(program).or_insert_with(|| tr!("Chưa cài {program}. Cài bằng: {install}"));
                 return;
             }
@@ -877,27 +962,12 @@ impl Esu {
                 }
             },
         };
-        let doc = Rc::new(Doc::open(client, path.into(), language, &editor.read(cx).value()));
+        let doc = Rc::new(Doc::open(client, path.into(), language, editor.read(cx).text()));
+        let with = Rc::new(Assist { index: p.symbols.clone(), doc: Some(doc.clone()), path: path.into(), language });
         if let Some(f) = p.find(path) {
-            f.doc = Some(doc.clone());
+            f.doc = Some(doc);
         }
-        let this = cx.weak_entity();
-        editor.update(cx, |e, _| {
-            let l = e.lsp_mut();
-            l.completion_provider = Some(doc.clone());
-            l.hover_provider = Some(doc.clone());
-            l.definition_provider = Some(doc);
-            l.show_document = Some(Rc::new(move |s, window, cx| {
-                let Some(path) = lsp::from_uri(s.uri.as_str()) else { return false };
-                let at = s.selection.map(|r| (r.start.line, r.start.character));
-                let this = this.clone();
-                // Editor đang được cập nhật ở đây, nên mở file ở lượt sau.
-                window.defer(cx, move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.open(&path, at, None, window, cx));
-                });
-                true
-            }));
-        });
+        self::plug(with, &editor, cx);
     }
 
     /// Đuôi file có thể vừa được một extension nhận.
@@ -920,11 +990,14 @@ impl Esu {
         let p = &mut self.projects[ix];
         for t in &mut p.tabs {
             let Tab::File(f) = t else { continue };
-            f.doc = None;
-            f.sync = None;
+            (f.doc, f.sync, f.served) = (None, None, false);
+            // Chỉ mục vẫn nhắc lệnh khi language server nghỉ.
+            let a = Rc::new(Assist { index: p.symbols.clone(), doc: None, path: f.path.clone(), language: f.language });
             f.editor.update(cx, |e, _| {
                 let l = e.lsp_mut();
-                (l.completion_provider, l.hover_provider, l.definition_provider, l.show_document) = (None, None, None, None);
+                l.completion_provider = Some(a.clone());
+                l.hover_provider = Some(a.clone());
+                l.definition_provider = Some(a);
             });
         }
         let gone = std::mem::take(&mut p.servers);
@@ -985,6 +1058,7 @@ impl Esu {
                     d.client.saved(&d.path);
                 }
                 self.projects[ix].index = None;
+                self.reindex(ix, cx);
                 self.refresh_git(cx);
                 cx.notify();
                 true
@@ -1047,12 +1121,18 @@ impl Esu {
     fn drop_tab(&mut self, ix: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects[ix];
         if tab < p.tabs.len() {
-            if let Tab::Image(i) = p.tabs.remove(tab) {
-                i.image.remove_asset(cx);
+            match p.tabs.remove(tab) {
+                Tab::Image(i) => i.image.remove_asset(cx),
+                // Bảng Vấn đề chỉ nói về file đang mở; server tự báo khi nó cần nói thêm.
+                Tab::File(f) if !f.served => drop(p.diagnostics.remove(&f.path)),
+                _ => {}
             }
             let p = &mut self.projects[ix];
             if p.tab > tab || p.tab >= p.tabs.len() {
                 p.tab = p.tab.saturating_sub(1);
+            }
+            if p.left > tab {
+                p.left -= 1;
             }
         }
         self.focus_tab(window, cx);
@@ -1179,13 +1259,14 @@ impl Esu {
         let p = &self.projects[ix];
         for t in &p.tabs {
             let Tab::Diff(d) = t else { continue };
-            let (repo, path, staged, commit) = (d.repo.clone(), d.path.clone(), d.staged, d.commit.clone());
+            let (repo, path, staged, commit, against) = (d.repo.clone(), d.path.clone(), d.staged, d.commit.clone(), d.against.clone());
             let root = p.root.join(&repo);
             // Commit cũ không đổi: đọc một lần là đủ.
             if commit.is_some() && !d.hunks.is_empty() { continue }
-            let old = commit.clone();
+            let (old, other) = (commit.clone(), against.clone());
             let read = move || {
                 let r = match &old {
+                    _ if other.is_some() => git::compare_files(other.as_deref().unwrap(), &path),
                     Some((id, parent)) => git::commit_diff(&root, parent.as_deref(), id, &path),
                     None => git::diff(&root, &path, staged),
                 };
@@ -1193,7 +1274,7 @@ impl Esu {
             };
             self.background(p.id, cx, read, move |this, ix, (r, path), _| {
                 let found = this.projects[ix].tabs.iter_mut().find_map(|t| match t {
-                    Tab::Diff(d) if d.repo == repo && d.path == path && d.staged == staged && d.commit == commit => Some(d),
+                    Tab::Diff(d) if d.repo == repo && d.path == path && d.staged == staged && d.commit == commit && d.against == against => Some(d),
                     _ => None,
                 });
                 if let (Some(d), Ok(h)) = (found, r) {
@@ -1204,9 +1285,14 @@ impl Esu {
     }
 
     pub fn show_diff(&mut self, path: PathBuf, staged: bool, commit: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
+        let Some(repo) = self.cur().map(|p| p.repo.clone()) else { return };
+        self.open_diff(DiffTab { repo, path, staged, commit, against: None, hunks: vec![] }, cx);
+    }
+
+    pub fn open_diff(&mut self, new: DiffTab, cx: &mut Context<Self>) {
         let Some(p) = self.cur_mut() else { return };
-        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.repo == p.repo && d.path == path && d.staged == staged && d.commit == commit)).unwrap_or_else(|| {
-            p.tabs.push(Tab::Diff(DiffTab { repo: p.repo.clone(), path, staged, commit, hunks: vec![] }));
+        p.tab = p.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.repo == new.repo && d.path == new.path && d.staged == new.staged && d.commit == new.commit && d.against == new.against)).unwrap_or_else(|| {
+            p.tabs.push(Tab::Diff(new));
             p.tabs.len() - 1
         });
         self.reload_diffs(self.active, cx);
@@ -1304,10 +1390,14 @@ impl Esu {
     // ---- Terminal ----
 
     pub fn terminal(&mut self, command: Option<&str>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self.cur().map(|p| p.root.clone()) { self.terminal_in(&root, command, title, window, cx) }
+    }
+
+    pub fn terminal_in(&mut self, dir: &Path, command: Option<&str>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let term = self.id();
         let tx = self.tx.clone();
         let Some(p) = self.cur_mut() else { return };
-        match Terminal::start(&p.root, command, 100, 12, bridge_term(tx, p.id, term)) {
+        match Terminal::start(dir, command, 100, 12, bridge_term(tx, p.id, term)) {
             Ok(t) => {
                 let v = cx.new(|cx| TermView::new(t, title.into(), cx));
                 window.focus(&v.focus_handle(cx), cx);
@@ -1370,7 +1460,7 @@ impl Esu {
 
     /// Quét mã nguồn, kết quả hiện ở trang riêng. Đang quét thì dừng.
     pub fn scan_code(&mut self, kind: codescan::Kind, window: &mut Window, cx: &mut Context<Self>) {
-        let own = bundled(match kind { codescan::Kind::Owasp => "owasp-scan.sh", codescan::Kind::Secrets => "gitleaks/gitleaks" });
+        let own = esu_core::os::bundled(&esu_core::os::exe(match kind { codescan::Kind::Owasp => "semgrep/osemgrep", codescan::Kind::Secrets => "gitleaks/gitleaks" }));
         if own.is_none() && esu_core::rpc::which(kind.program()).is_none() {
             return self.offer_install(kind.program(), window, cx);
         }
@@ -1408,8 +1498,27 @@ impl Esu {
 
     /// Bản chạy từ mã nguồn không có công cụ đi kèm: hỏi rồi mới cài.
     fn offer_install(&mut self, program: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let install = format!("brew install {program}");
-        let a = window.prompt(PromptLevel::Info, &tr!("Chưa cài {program}"), Some(&tr!("IDE sẽ chạy lệnh này trong terminal:\n{install}\n\nCài xong, hãy bấm quét lại.")), &[t("Huỷ"), t("Cài")], cx);
+        let run = format!("brew install {program}");
+        self.offer(program.into(), run.clone(), run, window, cx);
+    }
+
+    /// Language server của file đang mở: bật nếu vừa cài xong, chưa có thì hỏi để cài.
+    pub fn language_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(f) = self.cur().and_then(Project::file).filter(|f| f.doc.is_none()) else { return };
+        match lsp::availability(f.language) {
+            lsp::Availability::Missing { program, install } => self.offer(program.into(), install.into(), install.into(), window, cx),
+            lsp::Availability::Ready { program } => {
+                self.projects[ix].missing.remove(program);
+                self.attach_all(ix, cx);
+                cx.notify();
+            }
+            lsp::Availability::Unsupported => {}
+        }
+    }
+
+    pub(crate) fn offer(&mut self, program: String, shown: String, install: String, window: &mut Window, cx: &mut Context<Self>) {
+        let a = window.prompt(PromptLevel::Info, &tr!("Chưa cài {program}"), Some(&tr!("IDE sẽ chạy lệnh này trong terminal:\n{shown}\n\nCài xong IDE tự nhận ra.")), &[t("Huỷ"), t("Cài")], cx);
         cx.spawn_in(window, async move |this, cx| {
             if a.await != Ok(1) { return }
             let _ = this.update_in(cx, |this, window, cx| this.terminal(Some(&install), &install, window, cx));
@@ -1625,34 +1734,14 @@ impl Esu {
             }
             Msg::Ask(..) => {}
             Msg::Lsp(lsp::Event::Diagnostics { path, items }) => {
-                let list = items.as_array().into_iter().flatten().map(|d| Diagnostic {
-                    line: d["range"]["start"]["line"].as_u64().unwrap_or(0) as u32,
-                    column: d["range"]["start"]["character"].as_u64().unwrap_or(0) as u32,
-                    severity: d["severity"].as_u64().unwrap_or(1),
-                    message: d["message"].as_str().unwrap_or("").chars().take(1000).collect(),
-                }).collect::<Vec<_>>();
-                if let Some(f) = p.find(&path) {
-                    let parsed: Vec<lsp_types::Diagnostic> = serde_json::from_value(items.clone()).unwrap_or_default();
-                    f.editor.clone().update(cx, |e, cx| {
-                        let text = e.text().clone();
-                        if let Some(d) = e.diagnostics_mut() {
-                            d.reset(&text);
-                            d.extend(parsed);
-                        }
-                        cx.notify();
-                    });
-                }
-                if list.is_empty() {
-                    p.diagnostics.remove(&path);
-                } else {
-                    p.diagnostics.insert(path, (items, list));
-                }
-                cx.notify();
+                if let Some(f) = p.find(&path) { f.served = true }
+                self.show_problems(ix, path, items, cx);
             }
             Msg::Lsp(lsp::Event::Ready { .. }) => {}
             Msg::Lsp(lsp::Event::Exited { program }) => {
                 // Server do IDE tự dừng thì đã không còn trong `servers`.
                 if p.servers.remove(program).is_some() {
+                    for t in &mut p.tabs { if let Tab::File(f) = t && f.doc.as_ref().is_some_and(|d| d.client.program == program) { f.served = false } }
                     p.missing.insert(program, tr!("{program} đã dừng bất thường"));
                     self.say(tr!("{program} đã dừng bất thường"), true, cx);
                 }
@@ -1726,7 +1815,6 @@ impl Esu {
                     e.set_scroll_offset(scroll, cx);
                 });
                 if let Some(d) = &f.doc {
-                    d.touch();
                     d.sync(f.editor.read(cx).text());
                 }
                 // Số dòng cũ có thể không còn đúng với bản mới.
@@ -1756,6 +1844,11 @@ impl Esu {
         // Bản mới của extension và engine: lúc mở, rồi mỗi 6 giờ.
         if n % 5400 == 15 && !self.ext.registries().is_empty() {
             self.check_market(window, cx);
+        }
+        // Claude, git hay công cụ khác có thể vừa sửa code: đọc lại những file đã đổi.
+        if (n % 5 == 0 || window.is_window_active()) && self.cur().is_some_and(|p| p.state != State::Asleep) {
+            self.reindex(self.active, cx);
+            self.wake_servers(cx);
         }
         // Đo ở luồng nền: duyệt cây tiến trình tốn vài mili giây.
         let jobs: Vec<_> = self.projects.iter().map(|p| {
@@ -1830,9 +1923,28 @@ impl Esu {
         cx.notify();
     }
 
+    /// Đổ kết quả tìm ở nền vào bảng đang chờ.
+    pub(crate) fn fill(&mut self, all: Vec<(SharedString, SharedString, Pick)>, cx: &mut Context<Self>) {
+        if let Some(p) = self.palette.as_mut().filter(|p| p.mode == Mode::Pick && p.all.is_empty()) {
+            p.all = all;
+            self.filter(cx);
+        }
+    }
+
     fn filter(&mut self, cx: &mut Context<Self>) {
         let q = self.palette_input.read(cx).value();
+        let symbols = self.cur().map(|p| p.symbols.clone());
         let Some(p) = &mut self.palette else { return };
+        if let (Mode::Symbols, Some(s)) = (p.mode, symbols) {
+            p.all = s.find(q.trim(), 200).into_iter().map(|(f, s0)| {
+                let name = if s0.parent.is_empty() { s0.name.to_string() } else { format!("{}.{}", s0.parent, s0.name) };
+                (name.into(), format!("{}:{}", f.display(), s0.line + 1).into(), Pick::Location(s.root.join(&f), s0.line, s0.col))
+            }).collect();
+            p.shown = (0..p.all.len()).collect();
+            p.index = 0;
+            p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return cx.notify();
+        }
         let mut v: Vec<(i32, usize)> = p.all.iter().enumerate().filter_map(|(i, a)| Some((search::fuzzy(&q, &a.0)?, i))).collect();
         if !q.trim().is_empty() {
             v.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -1879,6 +1991,8 @@ impl Esu {
             }
             Mode::Rename => self.rename(text, window, cx),
             Mode::NewFile => self.create(&text, window, cx),
+            Mode::NewFolder => self.create_folder(&text, cx),
+            Mode::RenameFile => self.rename_file(&text, window, cx),
             Mode::Market if !text.is_empty() => self.add_market(text, window, cx),
             Mode::Market => {}
             Mode::NewAccount if !text.is_empty() => self.new_account(&text, window, cx),
@@ -1888,7 +2002,7 @@ impl Esu {
                 self.git(cx, move |r| git::create_branch(r, &text, from.as_deref()));
             }
             Mode::NewBranch => {}
-            Mode::Pick | Mode::Files => match pick {
+            Mode::Pick | Mode::Files | Mode::Symbols => match pick {
                 Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
                 Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
                 Some(Pick::Account(a)) => self.set_profile(a, cx),
@@ -1913,6 +2027,8 @@ impl Esu {
                     self.apply_look(window, cx);
                     self.persist(cx);
                 }
+                Some(Pick::OpenWith(f, w)) => self.open_with(&f, w, window, cx),
+                Some(Pick::Diff(repo, path, commit)) => self.open_diff(DiffTab { repo, path, staged: false, commit, against: None, hunks: vec![] }, cx),
                 Some(Pick::None) | None => {}
             },
         }
@@ -1933,6 +2049,7 @@ impl Esu {
                 }
                 p.index = None;
                 p.list();
+                self.tree_pick = Some(path.clone());
                 self.open(&path, None, None, window, cx);
             }
             Err(e) => self.say(tr!("Không tạo được {name}: {e}"), true, cx),
@@ -1941,7 +2058,7 @@ impl Esu {
 
     // ---- Lệnh LSP ----
 
-    fn lsp(&mut self, method: &'static str, extra: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static) {
+    pub(crate) fn lsp(&mut self, method: &'static str, extra: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static) {
         let Some(f) = self.cur().and_then(Project::file) else { return };
         let Some(d) = f.doc.clone() else { return self.say(t("File này chưa có language server"), true, cx) };
         let e = f.editor.read(cx);
@@ -1968,36 +2085,6 @@ impl Esu {
         let ix = self.active;
         let Some(editor) = self.projects[ix].find(path).map(|f| f.editor.clone()) else { return };
         editor.update(cx, |e, cx| e.apply_lsp_edits(&edits, window, cx));
-    }
-
-    fn rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        if name.is_empty() {
-            return;
-        }
-        self.lsp("textDocument/rename", json!({"newName": name}), window, cx, |this, v, window, cx| {
-            let Ok(w) = serde_json::from_value::<lsp_types::WorkspaceEdit>(v) else { return this.say(t("Không đổi tên được ở đây"), true, cx) };
-            let mut all: Vec<(PathBuf, Vec<lsp_types::TextEdit>)> = vec![];
-            for (u, e) in w.changes.into_iter().flatten() {
-                all.extend(lsp::from_uri(u.as_str()).map(|p| (p, e)));
-            }
-            if let Some(lsp_types::DocumentChanges::Edits(d)) = w.document_changes {
-                for d in d {
-                    let e = d.edits.into_iter().map(|e| match e {
-                        lsp_types::OneOf::Left(e) => e,
-                        lsp_types::OneOf::Right(a) => a.text_edit,
-                    }).collect();
-                    all.extend(lsp::from_uri(d.text_document.uri.as_str()).map(|p| (p, e)));
-                }
-            }
-            let (back, n) = (this.cur().and_then(Project::file).map(|f| f.path.clone()), all.len());
-            for (p, e) in all {
-                this.apply(&p, e, window, cx);
-            }
-            if let Some(b) = back {
-                this.open(&b, None, None, window, cx);
-            }
-            this.say(tr!("Đã đổi tên trong {n} file, chưa lưu"), false, cx);
-        });
     }
 
     // ---- Lệnh ----
@@ -2043,7 +2130,28 @@ impl Esu {
                 self.focus_tab(window, cx);
             }
             Cmd::GotoLine => self.pick(Mode::Line, t("Dòng, hoặc dòng:cột"), vec![], window, cx),
-            Cmd::Rename => self.pick(Mode::Rename, t("Tên mới"), vec![], window, cx),
+            Cmd::Rename => self.ask_rename(window, cx),
+            Cmd::UndoRename => self.undo_rename(window, cx),
+            Cmd::LanguageServers => self.install_servers(window, cx),
+            Cmd::AllSymbols => {
+                if self.cur().is_none() { return }
+                self.pick(Mode::Symbols, t("Tên hàm, lớp, biến trong dự án"), vec![], window, cx);
+                self.filter(cx);
+            }
+            Cmd::Suggest => if let Some(e) = self.cur().and_then(Project::file).map(|f| f.editor.clone()) {
+                // Phím gọi lệnh đến từ chính editor, nên mở bảng ở lượt sau.
+                window.defer(cx, move |window, cx| e.update(cx, |e, cx| e.show_completions(window, cx)));
+            },
+            Cmd::Symbols if self.cur().and_then(Project::file).is_some_and(|f| f.doc.is_none()) => {
+                let Some(f) = self.cur().and_then(Project::file) else { return };
+                let (path, text) = (f.path.clone(), f.editor.read(cx).value());
+                let out = esu_core::symbols::read(f.language, &path, &text).symbols.into_iter().map(|s| {
+                    let name = if s.parent.is_empty() { s.name.to_string() } else { format!("  {}.{}", s.parent, s.name) };
+                    (name.into(), tr!("dòng {}", s.line + 1).into(), Pick::Location(path.clone(), s.line, s.col))
+                }).collect();
+                self.pick(Mode::Pick, t("Ký hiệu trong file"), out, window, cx);
+            }
+            Cmd::References if self.cur().and_then(Project::file).is_some_and(|f| f.doc.is_none()) => self.uses(window, cx),
             Cmd::Symbols => self.lsp("textDocument/documentSymbol", json!({}), window, cx, |this, v, window, cx| {
                 let Some(path) = this.cur().and_then(Project::file).map(|f| f.path.clone()) else { return };
                 let mut out = vec![];
@@ -2061,11 +2169,14 @@ impl Esu {
             }),
             Cmd::References => self.lsp("textDocument/references", json!({"context":{"includeDeclaration":true}}), window, cx, |this, v, window, cx| {
                 let Some(p) = this.cur() else { return };
-                let out: Vec<_> = v.as_array().into_iter().flatten().filter_map(|l| {
+                let mut texts: std::collections::HashMap<PathBuf, Vec<String>> = Default::default();
+                let out: Vec<_> = v.as_array().into_iter().flatten().take(2000).filter_map(|l| {
                     let path = lsp::from_uri(l["uri"].as_str()?)?;
                     let at = |k: &str| l["range"]["start"][k].as_u64().unwrap_or(0) as u32;
                     let (line, col) = (at("line"), at("character"));
-                    Some((format!("{}:{}", p.rel(&path).display(), line + 1).into(), "".into(), Pick::Location(path, line, col)))
+                    let lines = texts.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).unwrap_or_default().lines().map(str::to_string).collect());
+                    let text = lines.get(line as usize).map(|l| l.trim().chars().take(200).collect::<String>()).unwrap_or_default();
+                    Some((text.into(), format!("{}:{}", p.rel(&path).display(), line + 1).into(), Pick::Location(path, line, col)))
                 }).collect();
                 this.pick(Mode::Pick, t("Mọi nơi dùng"), out, window, cx);
             }),
@@ -2104,7 +2215,7 @@ impl Esu {
                             window.focus(&t.focus_handle(cx), cx);
                             t.update(cx, |t, cx| t.refresh(cx));
                         }
-                        None => self.terminal(None, "zsh", window, cx),
+                        None => self.terminal(None, &esu_core::os::shell_name(), window, cx),
                     }
                 } else if !self.panel_open {
                     self.focus_tab(window, cx);
@@ -2119,7 +2230,7 @@ impl Esu {
                     self.focus_tab(window, cx);
                 }
             }
-            Cmd::NewTerminal => self.terminal(None, "zsh", window, cx),
+            Cmd::NewTerminal => self.terminal(None, &esu_core::os::shell_name(), window, cx),
             Cmd::CloseTerminal => {
                 if let Some(t) = self.cur().map(|p| p.term) {
                     self.close_terminal(t, cx);
@@ -2187,6 +2298,11 @@ impl Esu {
             }
             Cmd::NewBranch => self.new_branch(None, window, cx),
             Cmd::Graph => self.page(Page::Graph, window, cx),
+            Cmd::About => (self.about, self.about_copied) = (true, false),
+            Cmd::Licenses => {
+                self.about = false;
+                self.page(Page::Report(t("Phần mềm đi kèm").into(), include_str!("../../../third-party/NOTICE.md").into()), window, cx);
+            }
             Cmd::AgentGraph => self.page(Page::Agents, window, cx),
             Cmd::SleepProject => {
                 if !self.projects.is_empty() {
@@ -2195,7 +2311,7 @@ impl Esu {
             }
             Cmd::RemoveProject => {
                 if !self.projects.is_empty() {
-                    self.remove(self.active, window, cx);
+                    self.close_project(self.projects[self.active].id, window, cx);
                 }
             }
             Cmd::RefreshTree => {
@@ -2227,6 +2343,7 @@ impl Esu {
             Cmd::Dismiss if self.models_menu.is_some() => self.models_menu = None,
             Cmd::Dismiss if self.past.is_some() => self.close_past(window, cx),
             Cmd::Dismiss if self.menu.is_some() => self.menu = None,
+            Cmd::Dismiss if self.about => self.about = false,
             Cmd::Dismiss => self.dismiss(window, cx),
         }
         cx.notify();
@@ -2263,29 +2380,47 @@ impl Esu {
     }
 
     fn trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = self.active;
+        if let Some(path) = self.cur().and_then(Project::file).map(|f| f.path.clone()) { self.trash_path(path, window, cx) }
+    }
+
+    pub fn trash_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.cur() else { return };
-        let (Some(f), tab) = (p.file(), p.tab) else { return };
-        let path = f.path.clone();
-        let r = window.prompt(PromptLevel::Warning, &tr!("Chuyển {} vào Thùng rác?", p.rel(&path).display()), None, &[t("Huỷ"), t("Chuyển")], cx);
+        let id = p.id;
+        let unsaved = p.tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty && f.path.starts_with(&path)));
+        let detail = unsaved.then(|| t("Có thay đổi chưa lưu trong đó, và phần chưa lưu sẽ mất."));
+        let r = window.prompt(PromptLevel::Warning, &tr!("Chuyển {} vào Thùng rác?", p.rel(&path).display()), detail, &[t("Huỷ"), t("Chuyển")], cx);
         cx.spawn_in(window, async move |this, cx| {
             if r.await != Ok(1) {
                 return;
             }
-            // Finder giữ được chỗ cũ để người dùng khôi phục.
-            let script = format!("tell application \"Finder\" to delete POSIX file {:?}", path.display().to_string());
-            let ok = std::process::Command::new("osascript").args(["-e", &script]).output().is_ok_and(|o| o.status.success());
+            let gone = path.clone();
+            let ok = cx.background_executor().spawn(async move { to_trash(&gone) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if ok {
-                    this.drop_tab(ix, tab, window, cx);
-                    this.run(Cmd::RefreshTree, window, cx);
-                } else {
-                    this.say(t("Không chuyển được vào Thùng rác"), true, cx);
+                if !ok {
+                    return this.say(t("Không chuyển được vào Thùng rác"), true, cx);
                 }
+                let Some(ix) = this.projects.iter().position(|p| p.id == id) else { return };
+                for i in (0..this.projects[ix].tabs.len()).rev() {
+                    if this.projects[ix].tabs[i].path().is_some_and(|x| x.starts_with(&path)) { this.drop_tab(ix, i, window, cx) }
+                }
+                let p = &mut this.projects[ix];
+                p.index = None;
+                p.list();
+                cx.notify();
             });
         })
         .detach();
     }
+}
+
+fn to_trash(path: &Path) -> bool {
+    // Finder giữ được chỗ cũ để người dùng khôi phục. Đường dẫn đi qua tham số để chữ có dấu không bị đổi.
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("osascript")
+        .args(["-e", "on run a", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of a) as alias)", "-e", "end run"])
+        .arg(path).output().is_ok_and(|o| o.status.success());
+    #[cfg(not(target_os = "macos"))]
+    trash::delete(path).is_ok()
 }
 
 /// `cmd-shift-p` thành `⇧⌘P`.
@@ -2295,6 +2430,12 @@ pub fn pretty(keys: &str) -> String {
     }
     let parts: Vec<_> = keys.split('-').collect();
     let (key, mods) = parts.split_last().unwrap();
+    if !cfg!(target_os = "macos") {
+        let name = |m: &str| match m { "ctrl" | "cmd" => "Ctrl+", "alt" => "Alt+", _ => "Shift+" };
+        let mut all: Vec<_> = mods.iter().map(|m| name(m)).collect();
+        all.sort_by_key(|m| ["Ctrl+", "Alt+", "Shift+"].iter().position(|x| x == m));
+        return all.concat() + &if *key == "tab" { "Tab".into() } else { key.to_uppercase() };
+    }
     let mut out: String = ["ctrl", "alt", "shift", "cmd"].iter().zip(['⌃', '⌥', '⇧', '⌘']).filter(|(m, _)| mods.contains(m)).map(|x| x.1).collect();
     out += &if *key == "tab" { "⇥".into() } else { key.to_uppercase() };
     out

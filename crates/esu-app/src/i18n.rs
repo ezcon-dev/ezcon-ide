@@ -31,8 +31,7 @@ fn dict() -> Option<&'static Dict> {
 
 /// Ngôn ngữ của máy: tiếng Việt nếu người dùng có chọn, còn lại là tiếng Anh.
 pub fn system() -> &'static str {
-    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output();
-    if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim_start_matches([' ', '"']).starts_with("vi"))) { "vi" } else { "en" }
+    if esu_core::os::vietnamese() { "vi" } else { "en" }
 }
 
 pub fn t(s: &'static str) -> &'static str {
@@ -131,12 +130,18 @@ mod tests {
 
     /// Mọi chuỗi trong mã nguồn, bỏ chú thích và phần test.
     fn strings(src: &str) -> Vec<String> {
-        let src = src.split("#[cfg(test)]").next().unwrap();
+        let src = ["#[cfg(test)]", "#[cfg(all(test, unix))]"].iter().fold(src, |s, t| s.split(t).next().unwrap());
         let (b, mut i, mut out) = (src.as_bytes(), 0, vec![]);
         while i < b.len() {
             match b[i] {
                 b'/' if b.get(i + 1) == Some(&b'/') => while i < b.len() && b[i] != b'\n' { i += 1 },
                 b'\'' if b.get(i + 1) == Some(&b'"') => i += 3,
+                // `r"…"` và `r#"…"#` là mẫu regex, không phải chữ hiện ra.
+                b'r' if (i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_') && (src[i + 1..].starts_with('"') || src[i + 1..].starts_with("#\"")) => {
+                    let (open, end) = if b[i + 1] == b'#' { (3, "\"#") } else { (2, "\"") };
+                    i += open;
+                    i += src[i..].find(end).unwrap() + end.len();
+                }
                 b'"' => {
                     let from = i + 1;
                     i += 1;
@@ -157,10 +162,12 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut missing = std::collections::BTreeSet::new();
         for c in ["esu-app", "esu-core", "esu-ext"] {
-            for f in std::fs::read_dir(base.join(c).join("src")).unwrap().flatten() {
+            let all = esu_core::files::walk(&base.join(c).join("src"), 1000);
+            for f in all.iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.to_string_lossy().contains("tests")) {
+                let f = base.join(c).join("src").join(f);
                 // `mcp.rs` nói chuyện với Claude, không phải với người dùng.
-                if ["mcp.rs", "i18n.rs", "cli.rs"].contains(&f.file_name().to_str().unwrap()) { continue }
-                for s in strings(&std::fs::read_to_string(f.path()).unwrap()) {
+                if ["mcp.rs", "i18n.rs", "cli.rs"].contains(&f.file_name().unwrap().to_str().unwrap()) { continue }
+                for s in strings(&std::fs::read_to_string(&f).unwrap()) {
                     let vi = s.chars().any(|c| "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ".contains(c.to_lowercase().next().unwrap()));
                     if vi && !en.contains_key(&s) { missing.insert(s); }
                 }

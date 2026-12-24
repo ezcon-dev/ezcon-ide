@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -33,7 +33,7 @@ pub enum SignIn {
 
 /// Hỏi chính Claude Code (`claude auth status`), không đọc file đăng nhập.
 pub fn sign_in(claude: &Path, config_dir: &Path) -> SignIn {
-    let mut c = Command::new(claude);
+    let mut c = crate::os::command(claude);
     // IDE mở từ một phiên Claude thì các biến này trỏ sang tài khoản khác.
     for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k == "CLAUDECODE" || k.starts_with("CLAUDE_") || k.starts_with("ANTHROPIC_"))) {
         c.env_remove(k);
@@ -53,7 +53,6 @@ fn read_status(json: &[u8]) -> SignIn {
 
 /// Thư mục cấu hình mới `~/.claude-<tên>`. Không dùng lại thư mục đã có.
 pub fn create(home: &Path, name: &str) -> Result<Profile> {
-    use std::os::unix::fs::DirBuilderExt;
     let name = name.trim();
     if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         bail!("Tên tài khoản chỉ gồm chữ không dấu, số, dấu - và _");
@@ -62,7 +61,7 @@ pub fn create(home: &Path, name: &str) -> Result<Profile> {
     if dir.exists() {
         bail!("Đã có thư mục {}. Hãy chọn tên khác, hoặc kết nối thư mục đó.", dir.display());
     }
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).with_context(|| format!("Không tạo được {}", dir.display()))?;
+    crate::os::private_dir(&dir).with_context(|| format!("Không tạo được {}", dir.display()))?;
     Ok(Profile { name: name.into(), config_dir: dir })
 }
 

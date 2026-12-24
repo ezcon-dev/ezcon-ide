@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc::Sender;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +93,7 @@ pub struct Options<'a> {
 
 impl Agent {
     pub fn start(o: Options, tx: Sender<Event>) -> Result<Self> {
-        let mut cmd = Command::new(o.binary);
+        let mut cmd = crate::os::command(o.binary);
         cmd.args(["--print", "--verbose", "--include-partial-messages"])
             .args(["--input-format", "stream-json", "--output-format", "stream-json"])
             .args(["--permission-prompt-tool", "stdio"]);

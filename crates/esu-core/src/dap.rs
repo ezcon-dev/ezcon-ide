@@ -49,11 +49,11 @@ pub fn launch(language: &str, target: &Path, root: &Path) -> Result<Launch> {
     match language {
         "rust" | "c" | "cpp" | "swift" => {
             let adapter = find("lldb-dap").or_else(|| Path::new(LLDB).exists().then(|| LLDB.into()))
-                .context("Thiếu lldb-dap: chạy xcode-select --install")?;
+                .context(if cfg!(target_os = "macos") { "Thiếu lldb-dap: chạy xcode-select --install" } else { "Thiếu lldb-dap: hãy cài LLVM" })?;
             Ok(Launch { adapter, args: vec![], config: json!({"program": target, "cwd": root}) })
         }
         "python" => {
-            let adapter = find("python3").context("Thiếu python3")?;
+            let adapter = find("python3").or_else(|| find("python")).context("Thiếu python3")?;
             Ok(Launch {
                 adapter,
                 args: vec!["-m".into(), "debugpy.adapter".into()],

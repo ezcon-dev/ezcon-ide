@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -71,7 +71,7 @@ fn resolve(root: &Path, rel: &str, write: bool) -> Result<PathBuf> {
     ensure!(!rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)), "Đường dẫn phải nằm trong dự án: {rel}");
     let full = root.join(p);
     let real = if full.symlink_metadata().is_ok() {
-        full.canonicalize()?
+        esu_core::os::canonical(&full)?
     } else {
         ensure!(write, "Không có file {rel}");
         // Tạo thư mục thiếu, nhưng chỉ sau khi chắc tổ tiên có thật nằm trong dự án.
@@ -79,7 +79,7 @@ fn resolve(root: &Path, rel: &str, write: bool) -> Result<PathBuf> {
         while up.symlink_metadata().is_err() {
             up = up.parent().context("Đường dẫn trống")?;
         }
-        let base = up.canonicalize()?;
+        let base = esu_core::os::canonical(up)?;
         ensure!(base.starts_with(root), "Đường dẫn ra ngoài dự án: {rel}");
         base.join(full.strip_prefix(up)?)
     };
@@ -152,10 +152,10 @@ impl Host {
     fn exec(&self, name: &str, args: &[String], input: Vec<u8>) -> Result<Value> {
         let bin = esu_core::rpc::which(name).with_context(|| format!("Máy chưa cài {name}"))?;
         // Không chuyển biến môi trường của IDE sang: trong đó có thể có token.
-        let mut c = Command::new(bin);
+        let mut c = esu_core::os::command(bin);
         c.args(args).current_dir(&self.root).env_clear().env("PATH", esu_core::rpc::search_path()).env("LANG", "en_US.UTF-8")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        for k in ["HOME", "TMPDIR", "USER"] {
+        for k in ["HOME", "TMPDIR", "USER", "USERPROFILE", "TEMP", "TMP", "SystemRoot", "PATHEXT", "LOCALAPPDATA", "APPDATA"] {
             c.envs(std::env::var_os(k).map(|v| (k, v)));
         }
         let mut p = esu_core::process::Managed::spawn(&mut c)?;
@@ -223,7 +223,7 @@ pub fn call(ext: &Loaded, root: &Path, mut request: Request) -> Result<Outcome> 
     let engine = Engine::new(&config);
     let module = Module::new(&engine, &bytes).map_err(|e| anyhow!("WASM không hợp lệ: {e}"))?;
     let host = Host {
-        root: root.canonicalize()?,
+        root: esu_core::os::canonical(root)?,
         data: ext.dir.parent().context("Thư mục extension sai")?.join("data"),
         allow,
         pending: vec![],

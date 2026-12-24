@@ -13,12 +13,24 @@ Biến CLOUDFLARE_API_TOKEN (quyền Radar Read) thêm nguồn tuỳ chọn Zero
 Biến ESU_SEC_DB đổi vị trí cơ sở dữ liệu.
 Mã thoát của scan: 0 không có lỗ hổng, 1 có lỗ hổng, 2 engine lỗi.";
 
+/// Phải giống `os::data_dir` của IDE.
+fn data_dir() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = std::env::home_dir()?;
+    Some(if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Esu IDE")
+    } else if cfg!(windows) {
+        var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local")).join("Esu IDE")
+    } else {
+        var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("esu-ide")
+    })
+}
+
 fn db_path() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("ESU_SEC_DB") {
         return Ok(p.into());
     }
-    let home = PathBuf::from(std::env::var_os("HOME").context("Thiếu HOME")?);
-    Ok(home.join("Library/Application Support/Esu IDE/security/osv.db"))
+    Ok(data_dir().context("Không tìm thấy thư mục người dùng")?.join("security/osv.db"))
 }
 
 /// Chạy ngoài dự án: go.mod của dự án lạ không được quyền kéo toolchain khác về.

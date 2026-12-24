@@ -10,6 +10,7 @@ Giấy phép đầy đủ nằm ở file `LICENSE` trong thư mục `semgrep` v�
 | GMP | LGPL-3.0-or-later hoặc GPL-2.0-or-later | https://gmplib.org |
 | libdwarf | LGPL-2.1 | https://github.com/davea42/libdwarf-code |
 | tree-sitter | MIT | https://github.com/tree-sitter/tree-sitter |
+| Các bộ ngữ pháp `tree-sitter-*` (nằm trong app, để tô màu và nhắc lệnh) | MIT | https://crates.io/search?q=tree-sitter |
 | PCRE2 | BSD-3-Clause | https://github.com/PCRE2Project/pcre2 |
 | Zstandard | BSD-3-Clause | https://github.com/facebook/zstd |
 | libev | BSD-2-Clause | http://software.schmorp.de/pkg/libev.html |

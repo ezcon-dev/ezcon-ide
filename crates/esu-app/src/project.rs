@@ -5,6 +5,7 @@ use crate::term_view::TermView;
 use esu_core::account::Profile;
 use esu_core::governor::State;
 use esu_core::store::ProjectState;
+use esu_core::symbols::Index;
 use esu_core::{agent, codescan, dap, files, git, lsp, progress, security, tasks};
 use gpui_kit::component::input::{EditorState, InputState, LineDecorationCollection};
 use esu_core::touch::Touch;
@@ -28,6 +29,8 @@ pub struct FileTab {
     /// File đã bị sửa từ bên ngoài trong khi ở đây có thay đổi chưa lưu.
     pub conflict: bool,
     pub doc: Option<Rc<Doc>>,
+    /// Language server đã báo lỗi cho file này; trước đó dùng bộ kiểm có sẵn.
+    pub served: bool,
     pub sync: Option<Task<()>>,
     pub marks: LineDecorationCollection,
     /// Đoạn Claude vừa đọc hoặc sửa mà người dùng đang xem, đếm từ 0.
@@ -42,6 +45,8 @@ pub struct DiffTab {
     pub staged: bool,
     /// Diff của một commit cũ: mã commit và cha của nó.
     pub commit: Option<(String, Option<String>)>,
+    /// So với một file khác thay vì với git; khi đó `path` là đường dẫn đầy đủ.
+    pub against: Option<PathBuf>,
     pub hunks: Vec<git::Hunk>,
 }
 
@@ -82,6 +87,17 @@ pub enum Tab {
     Image(ImageTab),
     Diff(DiffTab),
     Page(Page),
+}
+
+impl Tab {
+    /// File hoặc ảnh đang mở trong tab.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::File(f) => Some(&f.path),
+            Self::Image(i) => Some(&i.path),
+            _ => None,
+        }
+    }
 }
 
 pub struct Question {
@@ -215,7 +231,11 @@ pub struct Project {
     pub state: State,
     pub last: Instant,
     pub tabs: Vec<Tab>,
+    /// Tab đang làm việc, ở khung nào cũng được.
     pub tab: usize,
+    /// File hiện ở khung bên phải, và tab của khung chính trong lúc đang làm việc ở khung bên phải.
+    pub split: Option<PathBuf>,
+    pub left: usize,
     pub expanded: BTreeSet<PathBuf>,
     pub rows: Vec<Row>,
     pub index: Option<Rc<Vec<String>>>,
@@ -234,9 +254,15 @@ pub struct Project {
     pub chat: Chat,
     pub others: Vec<Chat>,
     pub slot: usize,
+    /// Chỉ mục hàm, lớp, trường của dự án, để nhắc lệnh. Rỗng khi dự án ngủ.
+    pub symbols: Arc<Index>,
     pub servers: HashMap<&'static str, Arc<lsp::Client>>,
     /// Server chưa cài hoặc đã hỏng: báo một lần, không thử lại liên tục.
     pub missing: BTreeMap<&'static str, String>,
+    /// Trong `missing`, những server chỉ là chưa cài: cài xong thì bật.
+    pub absent: BTreeSet<&'static str>,
+    /// Lượt báo lỗi đang chạy.
+    pub checking: Option<Task<()>>,
     pub diagnostics: BTreeMap<PathBuf, (Value, Vec<Diagnostic>)>,
     pub report: Option<Result<security::Report, String>>,
     pub scanning: bool,
@@ -264,6 +290,8 @@ impl Project {
             last: Instant::now(),
             tabs: vec![],
             tab: 0,
+            split: None,
+            left: 0,
             expanded: saved.expanded.iter().cloned().collect(),
             rows: vec![],
             index: None,
@@ -278,8 +306,11 @@ impl Project {
             chat: Chat { session: saved.session.clone(), ..Default::default() },
             others: saved.chats.iter().filter(|s| Some(*s) != saved.session.as_ref()).map(tab).collect(),
             slot: slot.unwrap_or(saved.chats.len()),
+            symbols: Arc::new(Index::new(&saved.root)),
             servers: HashMap::new(),
             missing: BTreeMap::new(),
+            absent: BTreeSet::new(),
+            checking: None,
             diagnostics: BTreeMap::new(),
             report: None,
             scanning: false,
@@ -324,6 +355,18 @@ impl Project {
             Some(Tab::File(f)) => Some(f),
             _ => None,
         }
+    }
+
+    /// Tab ở khung bên phải, khi khung chính còn tab để hiện.
+    pub fn split_ix(&self) -> Option<usize> {
+        let s = self.split.as_deref()?;
+        self.tabs.iter().position(|t| t.path() == Some(s)).filter(|_| self.tabs.len() > 1)
+    }
+
+    /// Tab đang hiện ở khung chính.
+    pub fn main_ix(&self) -> usize {
+        let s = self.split_ix();
+        [self.tab, self.left].into_iter().chain((0..self.tabs.len()).rev()).find(|i| *i < self.tabs.len() && Some(*i) != s).unwrap_or(0)
     }
 
     pub fn find(&mut self, path: &Path) -> Option<&mut FileTab> {

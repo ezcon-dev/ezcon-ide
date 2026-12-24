@@ -129,7 +129,7 @@ impl Store {
     }
 
     pub fn default_dir(home: &Path) -> PathBuf {
-        home.join("Library/Application Support/Esu IDE")
+        crate::os::data_dir(home)
     }
 
     pub fn dir(&self) -> &Path {

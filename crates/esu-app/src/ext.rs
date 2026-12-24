@@ -70,7 +70,8 @@ impl Esu {
         ui::theme(cx);
         let servers: Vec<lsp::ExtraServer> = on.iter().flat_map(|l| &l.manifest.contributes.servers).map(|s| (s.language.clone(), s.extensions.clone(), s.program.clone(), s.args.clone(), s.install.clone())).collect();
         lsp::set_extra(&servers);
-        crate::menus(cx);
+        crate::menus::set(cx);
+        if let Some(b) = &self.menu_bar { b.update(cx, |b, cx| b.reload(cx)) }
         for (i, s) in [(&self.palette_input, "Gõ để lọc"), (&self.search_input, "Tìm trong dự án"), (&self.ext_input, "Tìm extension")] {
             i.update(cx, |i, cx| i.set_placeholder(t(s), window, cx));
         }

@@ -1,6 +1,6 @@
 //! Biểu tượng theo loại file. Chỉ xét tên, không mở file, nên vẽ danh sách dài vẫn nhẹ.
 //! Ngôn ngữ lập trình dùng ký hiệu chữ có màu; không dùng logo của bên nào.
-use crate::ui::{MONO, MUT, icon, tint};
+use crate::ui::{mono, MUT, icon, tint};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::*;
 use std::path::Path;
@@ -292,7 +292,7 @@ pub fn file_icon(p: &Path, size: f32) -> Div {
     let (look, k) = of_file(p);
     match look {
         G(i) => cell(size).child(icon(i, size, k).text_color(tint(k))),
-        T(s) => cell(size).font_family(MONO).text_size(px(size * 0.8)).line_height(px(size)).font_weight(FontWeight::BOLD).text_color(tint(k)).child(s),
+        T(s) => cell(size).font_family(mono()).text_size(px(size * 0.8)).line_height(px(size)).font_weight(FontWeight::BOLD).text_color(tint(k)).child(s),
     }
 }
 

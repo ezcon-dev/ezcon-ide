@@ -5,7 +5,7 @@ use crate::project::*;
 use esu_core::agent::{self, Event};
 use esu_core::sessions::{self, Line, Session};
 use esu_core::touch::Touch;
-use esu_core::{mcp, search, tasks};
+use esu_core::{mcp, search};
 use gpui_kit::component::input::{InputEvent, InputState, RopeExt as _};
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -281,7 +281,7 @@ impl Esu {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let on = this.update(cx, |this, cx| {
                 let on = this.projects.iter().any(|p| p.id == id && p.chats().any(|c| c.working() && c.since == since));
-                if on && this.cur().is_some_and(|p| p.id == id && (this.chat_open || matches!(p.tabs.get(p.tab), Some(Tab::Page(Page::Agents))))) { cx.notify() }
+                if on && this.cur().is_some_and(|p| p.id == id && (this.chat_open || matches!(p.tabs.get(p.main_ix()), Some(Tab::Page(Page::Agents))))) { cx.notify() }
                 on
             });
             if !on.unwrap_or(false) { return }
@@ -491,8 +491,8 @@ impl Esu {
 
     /// Lệnh `claude` cho terminal, đúng bản và đúng tài khoản mà IDE đang dùng.
     pub fn claude_line(&self, a: &esu_core::account::Profile, args: &str) -> String {
-        let bin = self.claude.as_ref().map_or("claude".into(), |c| tasks::quote(&c.display().to_string()));
-        format!("CLAUDE_CONFIG_DIR={} {bin} {args}", tasks::quote(&a.config_dir.display().to_string()))
+        let bin = self.claude.as_ref().map_or("claude".into(), |c| c.display().to_string());
+        esu_core::os::line(&[("CLAUDE_CONFIG_DIR", &a.config_dir.display().to_string())], &bin, args)
     }
 
     /// Như `new_chat`, rồi đặt con trỏ vào ô nhập để gõ được ngay.
@@ -1169,6 +1169,7 @@ impl Esu {
                 p.list();
                 self.read_titles(ix, session.into_iter().collect(), cx);
                 self.check_disk(ix, window, cx);
+                self.reindex(ix, cx);
                 self.scan_repos(cx);
                 if let Some((text, files)) = next {
                     let back = std::mem::replace(&mut self.active, ix);

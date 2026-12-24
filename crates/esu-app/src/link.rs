@@ -2,12 +2,11 @@
 use crate::app::*;
 use crate::i18n::{t, tr};
 use crate::project::*;
-use esu_core::{desktop, mcp};
+use esu_core::os::{UnixListener, UnixStream};
+use esu_core::{desktop, mcp, os};
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ pub fn listen(dir: &Path, tx: async_channel::Sender<(u64, Msg)>) {
     }
     let _ = std::fs::remove_file(&path);
     let Ok(l) = UnixListener::bind(&path) else { return };
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let _ = os::set_mode(&path, 0o600);
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let tx = tx.clone();
@@ -43,7 +42,7 @@ pub fn listen(dir: &Path, tx: async_channel::Sender<(u64, Msg)>) {
 }
 
 fn config() -> PathBuf {
-    desktop::config(Path::new(&std::env::var_os("HOME").unwrap_or_default()))
+    desktop::config(&os::home())
 }
 
 pub fn status() -> desktop::Link {
@@ -53,7 +52,7 @@ pub fn status() -> desktop::Link {
 impl Esu {
     pub fn on_ask(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
         let root = Path::new(v["root"].as_str().unwrap_or(""));
-        let same = |a: &Path| a == root || root.canonicalize().is_ok_and(|r| r == a);
+        let same = |a: &Path| a == root || os::canonical(root).is_ok_and(|r| r == a);
         let Some(ix) = self.projects.iter().position(|p| same(&p.root)) else { return json!({"error": "Dự án này chưa mở trong Esu IDE"}) };
         match v["op"].as_str() {
             Some("state") => {
@@ -113,7 +112,7 @@ impl Esu {
         let (gone, root) = (p.chat.agent.take(), p.root.clone());
         self.job(window, cx, move || {
             drop(gone);
-            let mut c = std::process::Command::new(bin);
+            let mut c = os::command(bin);
             for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k == "CLAUDECODE" || k.starts_with("CLAUDE_"))) {
                 c.env_remove(k);
             }

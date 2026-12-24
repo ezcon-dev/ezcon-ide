@@ -1,8 +1,7 @@
-//! Đo RAM và dọn tiến trình con. Dùng "physical footprint" của macOS chứ không
-//! dùng RSS: RSS bỏ sót phần đã nén hoặc đẩy ra swap.
+//! Đo RAM và dọn tiến trình con. Không dùng RSS: RSS bỏ sót phần đã nén hoặc đẩy ra swap,
+//! và đếm lặp phần dùng chung. macOS có "physical footprint", Linux có PSS, Windows có private bytes.
 use std::collections::HashMap;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -43,6 +42,119 @@ fn parents() -> HashMap<i32, i32> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+pub fn footprint(pid: i32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    let kb: u64 = s.lines().filter(|l| l.starts_with("Pss:") || l.starts_with("SwapPss:")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum();
+    (kb > 0).then_some(kb << 10)
+}
+
+/// (trạng thái, cha). Tên chương trình có thể chứa dấu cách và ngoặc, nên đọc từ dấu `)` cuối.
+#[cfg(target_os = "linux")]
+fn stat(pid: i32) -> Option<(char, i32)> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = s[s.rfind(')')? + 1..].split_whitespace();
+    Some((f.next()?.chars().next()?, f.next()?.parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+fn parents() -> HashMap<i32, i32> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        Some((pid, stat(pid)?.1))
+    }).collect()
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    use windows_sys::Win32::System::ProcessStatus::*;
+    use windows_sys::Win32::System::Threading::*;
+
+    /// Mở tiến trình, chạy `f`, rồi luôn đóng lại.
+    pub fn with<T>(pid: i32, access: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+        if pid <= 0 { return None }
+        // SAFETY: tay cầm hợp lệ khi khác null và được đóng đúng một lần.
+        unsafe {
+            let h = OpenProcess(access, 0, pid as u32);
+            if h.is_null() { return None }
+            let r = f(h);
+            CloseHandle(h);
+            Some(r)
+        }
+    }
+
+    pub fn footprint(pid: i32) -> Option<u64> {
+        if !alive(pid) { return None }
+        with(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+            let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            m.cb = size_of_val(&m) as u32;
+            (K32GetProcessMemoryInfo(h, (&raw mut m).cast(), m.cb) != 0).then_some(m.PrivateUsage as u64)
+        })?
+    }
+
+    pub fn alive(pid: i32) -> bool {
+        with(pid, PROCESS_SYNCHRONIZE, |h| unsafe { WaitForSingleObject(h, 0) == WAIT_TIMEOUT }).unwrap_or(false)
+    }
+
+    pub fn kill(pid: i32) {
+        with(pid, PROCESS_TERMINATE, |h| unsafe { TerminateProcess(h, 1) });
+    }
+
+    pub fn parents() -> std::collections::HashMap<i32, i32> {
+        let mut out = std::collections::HashMap::new();
+        // SAFETY: `dwSize` được đặt đúng trước lời gọi đầu.
+        unsafe {
+            let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if h == INVALID_HANDLE_VALUE { return out }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = size_of_val(&e) as u32;
+            let mut more = Process32FirstW(h, &mut e);
+            while more != 0 {
+                out.insert(e.th32ProcessID as i32, e.th32ParentProcessID as i32);
+                more = Process32NextW(h, &mut e);
+            }
+            CloseHandle(h);
+        }
+        out
+    }
+}
+#[cfg(windows)]
+pub use win::{alive, footprint};
+#[cfg(windows)]
+use win::parents;
+
+/// Tiến trình còn chạy. Trên Linux, tiến trình đã chết mà cha chưa dọn không tính là còn.
+#[cfg(unix)]
+pub fn alive(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    return stat(pid).is_some_and(|s| !matches!(s.0, 'Z' | 'X'));
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: tín hiệu 0 chỉ hỏi, không gửi gì.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// Xin dừng: chương trình được dọn dẹp trước.
+    Stop,
+    /// Terminal đã đóng.
+    Hangup,
+    Kill,
+}
+
+/// Windows không có cách xin dừng chung cho mọi chương trình, nên lần nào cũng là tắt hẳn.
+pub fn signal(pid: i32, s: Signal) {
+    #[cfg(unix)]
+    // SAFETY: chỉ gửi tín hiệu; pid sai thì hệ điều hành báo lỗi và bị bỏ qua.
+    unsafe {
+        libc::kill(pid, match s { Signal::Stop => libc::SIGTERM, Signal::Hangup => libc::SIGHUP, Signal::Kill => libc::SIGKILL });
+    }
+    #[cfg(windows)]
+    { let _ = s; win::kill(pid) }
+}
+
 /// `root` và mọi hậu duệ, từ gốc xuống.
 pub fn tree(root: i32) -> Vec<i32> {
     let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
@@ -74,7 +186,11 @@ pub struct Managed {
 
 impl Managed {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
-        Ok(Self { child: cmd.process_group(0).spawn()? })
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(cmd, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(cmd, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        Ok(Self { child: cmd.spawn()? })
     }
 
     pub fn pid(&self) -> i32 {
@@ -92,27 +208,20 @@ impl Managed {
         }
         // Chụp cây trước khi gửi tín hiệu: con cháu có thể đã tự lập group khác.
         let pids = tree(self.pid());
-        let signal = |sig| unsafe {
-            libc::kill(-self.child.id().cast_signed(), sig);
-            for pid in &pids[1..] {
-                libc::kill(*pid, sig);
-            }
-        };
-        signal(libc::SIGTERM);
+        #[cfg(unix)]
+        signal(-self.pid(), Signal::Stop);
+        #[cfg(windows)]
+        signal(self.pid(), Signal::Stop);
+        pids[1..].iter().for_each(|p| signal(*p, Signal::Stop));
         let end = Instant::now() + grace;
-        let alive = |pid: &i32| unsafe { libc::kill(*pid, 0) == 0 };
         while Instant::now() < end {
             let done = !matches!(self.child.try_wait(), Ok(None));
-            if done && !pids[1..].iter().any(alive) {
+            if done && !pids[1..].iter().any(|p| alive(*p)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        unsafe {
-            for pid in pids.iter().filter(|p| alive(p)) {
-                libc::kill(*pid, libc::SIGKILL);
-            }
-        }
+        pids.iter().filter(|p| alive(**p)).for_each(|p| signal(*p, Signal::Kill));
         let _ = self.child.wait();
     }
 }
@@ -123,7 +232,7 @@ impl Drop for Managed {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

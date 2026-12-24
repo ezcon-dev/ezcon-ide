@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 const NAME: &str = "esu-ide";
 
 pub fn config(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/Claude/claude_desktop_config.json")
+    crate::os::config_dir(home).join("Claude/claude_desktop_config.json")
 }
 
 #[derive(Debug, PartialEq)]

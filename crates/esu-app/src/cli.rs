@@ -6,6 +6,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "esu [thư mục…]                   mở IDE với các dự án này
+esu --version                    số phiên bản
 esu mcp [--project <thư mục>]    MCP server cho Claude Desktop và Claude Code
 esu ext check <thư mục|gói>      kiểm extension.json và các quyền
 esu ext pack <thư mục>           tạo gói .esuext cạnh thư mục
@@ -22,14 +23,14 @@ fn key(args: &[String]) -> Result<String> {
 fn run(a: &[String]) -> Result<()> {
     let at = |i: usize| a.get(i).map(String::as_str);
     match (at(0), at(1), at(2)) {
+        (Some("--version" | "-V"), ..) => { println!("Esu IDE {}", crate::menus::version()); Ok(()) }
         (Some("mcp"), flag, dir) => {
             let only = match (flag, dir) {
                 (Some("--project"), Some(d)) => Some(PathBuf::from(d)),
                 (None, _) => None,
                 _ => bail!("{HELP}"),
             };
-            let home = PathBuf::from(std::env::var_os("HOME").context("Thiếu HOME")?);
-            let dir = std::env::var_os("ESU_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| Store::default_dir(&home));
+            let dir = std::env::var_os("ESU_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| Store::default_dir(&esu_core::os::home()));
             esu_core::mcp::Server { store: Store::open(dir)?, only }.serve()
         }
         (Some("ext"), Some(op @ ("check" | "pack")), Some(p)) => {
@@ -47,10 +48,9 @@ fn run(a: &[String]) -> Result<()> {
         }
         (Some("key"), Some("new"), Some(f)) => {
             use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
             let k = sign::new_key()?;
             // Không ghi đè: mất khoá cũ là mọi máy đã thêm marketplace phải thêm lại.
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(f).with_context(|| format!("Không tạo được {f} (file đã có?)"))?;
+            let mut out = esu_core::os::private_file(Path::new(f)).with_context(|| format!("Không tạo được {f} (file đã có?)"))?;
             writeln!(out, "{k}")?;
             println!("Khoá công khai: {}\nVân tay: {}", sign::public(&k)?, sign::fingerprint(&sign::public(&k)?));
             Ok(())
@@ -79,9 +79,10 @@ fn run(a: &[String]) -> Result<()> {
 pub fn handled() -> bool {
     let a: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // Thư mục trùng tên lệnh vẫn mở được bằng `./mcp`.
-    if !a.first().is_some_and(|a| ["mcp", "ext", "key", "sign", "help", "--help", "-h"].contains(&a.as_str())) {
+    if !a.first().is_some_and(|a| ["mcp", "ext", "key", "sign", "help", "--help", "-h", "--version", "-V"].contains(&a.as_str())) {
         return false;
     }
+    esu_core::os::attach_console();
     if let Err(e) = run(&a) {
         eprintln!("{e:#}");
         std::process::exit(1);
