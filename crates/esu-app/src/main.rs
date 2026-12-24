@@ -21,6 +21,7 @@ mod language;
 mod project;
 mod term_view;
 mod ui;
+mod update;
 mod view;
 
 use app::{COMMANDS, Cmd, Do, Esu, Switch};

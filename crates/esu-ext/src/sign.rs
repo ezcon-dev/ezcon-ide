@@ -18,6 +18,8 @@ fn message(domain: &str, fields: &[&str]) -> Result<Vec<u8>> {
 
 pub const EXTENSION: &str = "esu-ext-v1";
 pub const ENGINE: &str = "esu-engine-v1";
+/// Bản phát hành của chính IDE. Workflow ký bằng openssl, đổi ở đây thì đổi cả ở đó.
+pub const UPDATE: &str = "esu-update-v1";
 
 /// Khoá riêng 32 byte, mã base64.
 pub fn new_key() -> Result<String> {

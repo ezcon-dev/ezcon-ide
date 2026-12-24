@@ -332,7 +332,7 @@ mod tests {
         }
         let d = std::env::temp_dir().join(format!("esu-lsp-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let d = d.canonicalize().unwrap();
+        let d = crate::os::canonical(&d).unwrap();
         let f = d.join("a.c");
         std::fs::write(&f, "").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -350,6 +350,7 @@ mod tests {
         let h = c.wait("textDocument/hover", json!({"textDocument":{"uri":uri(&f)},"position":{"line":0,"character":5}}), Duration::from_secs(20)).unwrap();
         assert!(h["contents"].to_string().contains("add"), "{h}");
         drop(c);
-        std::fs::remove_dir_all(d).unwrap();
+        // Windows giữ thư mục tới khi server thoát hẳn.
+        let _ = std::fs::remove_dir_all(d);
     }
 }

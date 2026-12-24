@@ -11,6 +11,7 @@ esu mcp [--project <thư mục>]    MCP server cho Claude Desktop và Claude Cod
 esu ext check <thư mục|gói>      kiểm extension.json và các quyền
 esu ext pack <thư mục>           tạo gói .esuext cạnh thư mục
 esu key new <file>               tạo khoá ký, in khoá công khai cho registry.json
+esu key public <file>            in khoá công khai của một khoá đã có
 esu sign ext <gói> --key <file>  in mục phát hành cho /v1/extensions/<id>
 esu sign engine <esu-sec> --key <file>  in nội dung /v1/engine/esu-sec/<máy>.json";
 
@@ -53,6 +54,10 @@ fn run(a: &[String]) -> Result<()> {
             let mut out = esu_core::os::private_file(Path::new(f)).with_context(|| format!("Không tạo được {f} (file đã có?)"))?;
             writeln!(out, "{k}")?;
             println!("Khoá công khai: {}\nVân tay: {}", sign::public(&k)?, sign::fingerprint(&sign::public(&k)?));
+            Ok(())
+        }
+        (Some("key"), Some("public"), Some(f)) => {
+            println!("{}", sign::public(&std::fs::read_to_string(f).with_context(|| format!("Không đọc được {f}"))?)?);
             Ok(())
         }
         (Some("sign"), Some("ext"), Some(f)) => {

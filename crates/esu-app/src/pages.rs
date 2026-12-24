@@ -58,6 +58,9 @@ impl Esu {
         let age = if self.cve.updated == 0 { t("chưa cập nhật lần nào").to_string() } else { ago(now() - self.cve.updated) };
         div().id("settings-page").size_full().overflow_y_scroll().p(px(20.)).child(title(t("Cài đặt")))
             .child(setting(t("Phiên bản"), t("Gửi kèm dòng này khi báo lỗi.")).child(run("set-about", crate::menus::version(), Cmd::About, cx)))
+            .child(setting(t("Tự kiểm tra bản mới"), t("Lúc mở app và mỗi 6 giờ, hỏi trang phát hành trên GitHub. Chỉ cài khi bạn bấm."))
+                .child(toggle("up-auto", t("Tự kiểm tra bản mới"), !self.updater.off).on_click(cx.listener(|this, _, _, cx| { this.updater.off = !this.updater.off; this.persist(cx); cx.notify() })))
+                .child(run("up-check", if matches!(self.updater.step, crate::update::Step::Asking) { t("Đang kiểm tra…") } else { t("Kiểm tra ngay") }.into(), Cmd::Update, cx)))
             .child(setting(t("Ngôn ngữ"), t("Thêm ngôn ngữ khác bằng extension.")).child(run("set-lang", language, Cmd::Language, cx)))
             .child(setting(t("Bộ màu"), t("Thêm bộ màu khác bằng extension.")).child(run("set-theme", theme, Cmd::Theme, cx)))
             .child(step(t("Ngân sách RAM"), t("Vượt mức này, IDE tắt bớt tiến trình của dự án lâu không dùng."), bytes(p.budget), "set-ram", |e, up| { let g = e.policy.budget >> 30; e.policy.budget = (if up { g + 1 } else { g.saturating_sub(1).max(1) }.min(64)) << 30 }, cx))

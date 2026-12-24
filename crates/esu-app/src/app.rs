@@ -87,7 +87,7 @@ pub fn remember_executable() {
 pub enum Cmd {
     QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
-    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Licenses, SleepProject, RemoveProject,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
     OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode,
 }
@@ -101,7 +101,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 68] = [
+pub const COMMANDS: [(Cmd, &str, &str); 69] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -155,6 +155,7 @@ pub const COMMANDS: [(Cmd, &str, &str); 68] = [
     (Cmd::AddMarket, "Extension: Thêm marketplace", ""),
     (Cmd::Language, "Cài đặt: Đổi ngôn ngữ", ""),
     (Cmd::About, "Trợ giúp: Thông tin về Esu IDE", ""),
+    (Cmd::Update, "Trợ giúp: Kiểm tra bản mới", ""),
     (Cmd::Licenses, "Trợ giúp: Phần mềm đi kèm", ""),
     (Cmd::Theme, "Cài đặt: Đổi bộ màu", ""),
     (Cmd::Branch, "Git: Chuyển nhánh", ""),
@@ -290,6 +291,8 @@ pub struct Esu {
     pub message: Option<(String, bool)>,
     pub shell_ram: u64,
     pub updating: bool,
+    /// Cập nhật chính IDE.
+    pub updater: crate::update::Updater,
     pub focus: FocusHandle,
     pub(crate) tx: async_channel::Sender<(u64, Msg)>,
     pub menu: Option<Menu>,
@@ -424,6 +427,9 @@ impl Esu {
         })
         .detach();
         crate::link::listen(store.dir(), tx.clone());
+        // Xoá bản cũ và file tải còn lại của lần cập nhật trước.
+        let cache = store.dir().join("update");
+        cx.background_executor().spawn(async move { esu_ext::update::clean(&cache) }).detach();
         let line = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         let area = |hint: &'static str, submit, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| TextareaState::new(window, cx).placeholder(hint).auto_grow(2, 9).submit_on_enter(submit))
@@ -487,6 +493,7 @@ impl Esu {
             renamed: None,
             shell_ram: 0,
             updating: false,
+            updater: crate::update::Updater { off: saved.no_update_check, ..Default::default() },
             focus: cx.focus_handle(),
             tx,
             menu: None, rail_menu: None, tree_pick: None, tree_focus: cx.focus_handle(), tree_scroll: Default::default(), compare: None, file_clip: None, about: false, about_copied: false, menu_bar: crate::menus::bar(cx),
@@ -703,19 +710,26 @@ impl Esu {
         }
     }
 
-    pub fn persist(&mut self, cx: &mut Context<Self>) {
+    /// `false` khi còn thứ chưa ghi được ra đĩa.
+    pub fn persist(&mut self, cx: &mut Context<Self>) -> bool {
         let projects: Vec<_> = (0..self.projects.len()).map(|i| self.snapshot(i, cx)).collect();
-        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), cve: self.cve, accounts: Some(self.profiles.clone()) };
+        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
+        let kept = !(0..self.projects.len()).any(|i| self.loses(i, &s.projects[i]));
         if let Err(e) = self.store.save(&s) {
             self.say(tr!("Không lưu được trạng thái: {e}"), true, cx);
+            return false;
         }
+        kept
+    }
+
+    /// Có bản nháp chưa ghi được ra đĩa, nên không được bỏ khỏi RAM.
+    fn loses(&self, ix: usize, saved: &ProjectState) -> bool {
+        self.projects[ix].tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty && !saved.tabs.iter().any(|s| s.path == f.path && s.draft.is_some())))
     }
 
     pub fn sleep(&mut self, ix: usize, cx: &mut Context<Self>) {
         let saved = self.snapshot(ix, cx);
-        // Bản nháp chưa ghi được ra đĩa thì không được bỏ khỏi RAM.
-        let lost = self.projects[ix].tabs.iter().any(|t| matches!(t, Tab::File(f) if f.dirty && !saved.tabs.iter().any(|s| s.path == f.path && s.draft.is_some())));
-        if lost {
+        if self.loses(ix, &saved) {
             return self.say(t("Chưa cho ngủ được: không ghi được bản nháp ra đĩa"), true, cx);
         }
         let old = &self.projects[ix];
@@ -1841,6 +1855,10 @@ impl Esu {
         if n >= 15 && self.cve.auto && now() - self.cve.updated >= i64::from(self.cve.hours) * 3600 && now() >= self.cve_retry {
             self.update_cves(true, window, cx);
         }
+        // Bản mới của chính IDE: lúc mở, rồi mỗi 6 giờ.
+        if n % 5400 == 3 && crate::update::automatic() && !self.updater.off {
+            self.check_update(true, window, cx);
+        }
         // Bản mới của extension và engine: lúc mở, rồi mỗi 6 giờ.
         if n % 5400 == 15 && !self.ext.registries().is_empty() {
             self.check_market(window, cx);
@@ -2298,6 +2316,7 @@ impl Esu {
             }
             Cmd::NewBranch => self.new_branch(None, window, cx),
             Cmd::Graph => self.page(Page::Graph, window, cx),
+            Cmd::Update => self.check_update(false, window, cx),
             Cmd::About => (self.about, self.about_copied) = (true, false),
             Cmd::Licenses => {
                 self.about = false;

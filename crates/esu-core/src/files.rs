@@ -227,7 +227,7 @@ pub(crate) fn test_dir(tag: &str) -> PathBuf {
         N.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(d).unwrap()
+    crate::os::canonical(&d).unwrap()
 }
 
 #[cfg(test)]

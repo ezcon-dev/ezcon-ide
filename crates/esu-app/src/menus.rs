@@ -24,7 +24,7 @@ pub fn set(cx: &mut App) {
     let cursors = [cursor(t("Thêm con trỏ phía trên"), "input::AddCursorAbove"), cursor(t("Thêm con trỏ phía dưới"), "input::AddCursorBelow")];
     let menu = |name: &'static str, items: Vec<MenuItem>| Menu { name: name.into(), items, disabled: false };
     let mac = cfg!(target_os = "macos");
-    let mut app = vec![item(Cmd::About), line(), item(Cmd::Settings), item(Cmd::Language), item(Cmd::Theme), item(Cmd::Extensions), line()];
+    let mut app = vec![item(Cmd::About), item(Cmd::Update), line(), item(Cmd::Settings), item(Cmd::Language), item(Cmd::Theme), item(Cmd::Extensions), line()];
     if mac {
         app.extend([MenuItem::action(t("Ẩn Esu IDE"), HideApp), MenuItem::action(t("Ẩn các app khác"), HideOthers), MenuItem::action(t("Hiện tất cả"), ShowAll), line()]);
     }
@@ -67,7 +67,7 @@ pub fn set(cx: &mut App) {
         ]),
         menu("Terminal", vec![item(Cmd::NewTerminal), item(Cmd::CloseTerminal), line(), item(Cmd::RunTask)]),
         menu(t("Cửa sổ"), vec![MenuItem::action(t("Thu nhỏ"), Minimize), MenuItem::action(t("Phóng to"), Zoom)]),
-        menu(t("Trợ giúp"), vec![item(Cmd::Commands), line(), item(Cmd::Licenses), item(Cmd::About)]),
+        menu(t("Trợ giúp"), vec![item(Cmd::Commands), line(), item(Cmd::Licenses), item(Cmd::Update), item(Cmd::About)]),
     ];
     cx.set_menus(all);
     if !mac && let Some(all) = cx.get_menus() {

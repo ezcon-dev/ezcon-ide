@@ -377,24 +377,6 @@ mod tests {
         assert!(go("{}", &[], "(drop (call $send (i32.const -8) (i32.const 100)))").0.is_err());
     }
 
-    /// Marketplace tối giản trên localhost.
-    fn serve(files: HashMap<String, Vec<u8>>) -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for s in l.incoming() {
-                let mut s = s.unwrap();
-                let mut b = [0; 4096];
-                let n = s.read(&mut b).unwrap_or(0);
-                let head = String::from_utf8_lossy(&b[..n]).into_owned();
-                let path = head.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
-                let (code, body) = files.get(&path).map_or((404, &b""[..]), |b| (200, b));
-                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| s.write_all(body));
-            }
-        });
-        url
-    }
-
     #[test]
     fn marketplace_end_to_end() {
         let key = sign::new_key().unwrap();
@@ -411,7 +393,7 @@ mod tests {
         let h = sign::sha256(&bin);
         let engine = json!({"version":"9.1.0","protocol":1,"api":0,"url":"/f/engine","size":bin.len(),"sha256":h,
             "sig": sign::sign(&key, sign::ENGINE, &crate::engine::fields("esu-sec", &t, "9.1.0", "1", &h)).unwrap()});
-        let url = serve(HashMap::from([
+        let url = crate::serve(HashMap::from([
             ("/v1/registry.json".into(), json!({"api":1,"name":"Chợ thử","key":sign::public(&key).unwrap()}).to_string().into_bytes()),
             ("/v1/extensions".into(), json!({"items":[{"id":"thu.nghiem","name":"Thử","version":"1.1.0"},{"id":"../x","version":"1.0.0"}]}).to_string().into_bytes()),
             ("/v1/extensions/thu.nghiem".into(), json!({"id":"thu.nghiem","versions":[old.clone(), rel("1.1.0", &v2, &key), rel("2.0.0", &v2, &key), rel("3.0.0", &v2, &other)]}).to_string().into_bytes()),

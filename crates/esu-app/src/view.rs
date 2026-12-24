@@ -128,6 +128,7 @@ impl Render for Esu {
                     .when(self.chat_open, |d| d.child(split("split-chat", Split::Chat)).child(div().w(px(chat_w)).h_full().flex_none().child(self.chat(cx)))),
             )
             .child(self.status(cx))
+            .children(self.update_card(cx))
             .children(self.palette(cx))
             .children(self.about_box(cx))
     }
@@ -819,6 +820,7 @@ impl Esu {
             .child(div().id("st-prob").role(Role::Button).h_full().px(px(8.)).flex().items_center().gap(px(5.)).cursor_pointer().hover(|s| s.bg(c(SELECT))).on_click(cx.listener(|this, _, _, cx| { (this.panel, this.panel_open) = (Panel::Problems, true); cx.notify() }))
                 .child(icon(I::CircleX, 12., MUT)).child(e.to_string()).child(icon(I::TriangleAlert, 12., MUT)).child(w.to_string()))
             .child(div().flex_1().min_w_0().px(px(10.)).truncate().children(self.message.as_ref().map(|(t, bad)| div().truncate().text_color(c(if *bad { RED } else { INK })).child(t.clone()))))
+            .children(self.update_pill(cx))
             .children(file)
             .child(item("st-ram", Cmd::Processes, cx).ml(px(8.)).text_color(c(if over { RED } else { MUT })).child(format!("{} / {}", bytes(ram), bytes(self.policy.budget))))
     }

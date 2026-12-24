@@ -86,6 +86,8 @@ pub struct AppState {
     pub cve: CveSettings,
     /// Tài khoản Claude người dùng đã tự kết nối. `None` là dữ liệu từ bản cũ.
     pub accounts: Option<Vec<Profile>>,
+    /// Tắt việc tự hỏi bản mới của IDE.
+    pub no_update_check: bool,
 }
 
 impl AppState {

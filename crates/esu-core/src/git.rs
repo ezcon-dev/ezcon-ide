@@ -522,6 +522,8 @@ mod tests {
             &["config", "user.email", "t@example.com"],
             &["config", "user.name", "t"],
             &["config", "commit.gpgsign", "false"],
+            // Git trên Windows thường đổi xuống dòng thành CRLF.
+            &["config", "core.autocrlf", "false"],
         ] {
             run(git(&d).args(a)).unwrap();
         }
@@ -541,7 +543,7 @@ mod tests {
         std::fs::write(d.join("sub/.git"), format!("gitdir: {}", d.join("b/.git").display())).unwrap();
         assert_eq!(find(&d), ["a", "b", "nhóm/c", "sub"].map(PathBuf::from));
         let all = scan(&d);
-        assert_eq!(all.iter().map(|r| (r.dir.to_str().unwrap(), r.status.files.len())).collect::<Vec<_>>()[..3], [("a", 1), ("b", 0), ("nhóm/c", 1)]);
+        assert_eq!(all.iter().map(|r| (r.dir.as_path(), r.status.files.len())).collect::<Vec<_>>()[..3], [("a", 1), ("b", 0), ("nhóm/c", 1)].map(|(p, n)| (Path::new(p), n)));
         run(git(&d).args(["init", "-q"])).unwrap();
         assert_eq!(find(&d)[0], PathBuf::new());
     }

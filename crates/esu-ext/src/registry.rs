@@ -60,7 +60,7 @@ pub struct Release {
     pub yanked: bool,
 }
 
-fn local(url: &str) -> bool {
+pub(crate) fn local(url: &str) -> bool {
     let host = url.strip_prefix("http://").unwrap_or("").split(['/', ':', '?', '#']).next().unwrap_or("");
     ["127.0.0.1", "localhost"].contains(&host)
 }
