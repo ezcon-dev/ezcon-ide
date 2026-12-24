@@ -30,7 +30,8 @@ lipo -create $esu -output "$app/Contents/MacOS/esu"
 lipo -create $sec -output "$app/Contents/MacOS/esu-sec"
 strip -x "$app/Contents/MacOS/esu" "$app/Contents/MacOS/esu-sec"
 # Resources, không phải MacOS: codesign coi mọi file trong MacOS là mã phải ký.
-cp third-party/NOTICE.md assets/AppIcon.icns "$app/Contents/Resources/"
+cp LICENSE NOTICE third-party/NOTICE.md assets/AppIcon.icns "$app/Contents/Resources/"
+python3 scripts/licenses.py "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 cp -R target/gitleaks target/semgrep "$app/Contents/Resources/"
 cp scripts/gitleaks.toml "$app/Contents/Resources/gitleaks/"
 cat > "$app/Contents/Info.plist" <<P

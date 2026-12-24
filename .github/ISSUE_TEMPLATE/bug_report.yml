@@ -1,0 +1,31 @@
+name: Bug report / Báo lỗi
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Vietnamese, both are fine. Viết bằng tiếng Việt cũng được.
+        Security problem? Please use the [private form](https://github.com/ezcon-dev/ezcon-ide/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open …\n2. Click …"
+    validations: { required: true }
+  - type: textarea
+    id: version
+    attributes:
+      label: Version and system
+      description: "Help > About Esu IDE > Copy details"
+    validations: { required: true }
+  - type: textarea
+    id: more
+    attributes:
+      label: Screenshots or logs
+      description: Remove private code, paths, account names and keys before posting. Start the app from a terminal to see its log.

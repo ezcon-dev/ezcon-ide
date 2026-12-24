@@ -3,7 +3,8 @@ name = "esu-sdk"
 version = "0.1.0"
 edition = "2024"
 description = "Viết extension cho Esu IDE bằng Rust"
-license = "MIT"
+license = "Apache-2.0"
+repository = "https://github.com/ezcon-dev/ezcon-ide"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

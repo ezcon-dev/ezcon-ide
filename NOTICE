@@ -1,0 +1,8 @@
+Esu IDE
+Copyright 2026 The Esu IDE Authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Release packages also contain separate programs and libraries under their own
+licenses. See third-party/NOTICE.md and, inside each package, the file
+THIRD-PARTY-LICENSES.txt.

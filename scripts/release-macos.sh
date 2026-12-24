@@ -4,7 +4,7 @@
 #   SIGN=- sh scripts/release-macos.sh   chạy thử: ký tạm nhưng vẫn bật hardened runtime, không gửi gì cho Apple
 # Khoá nằm ngoài kho mã:
 #   ~/keystores/apple                    asc-api.env, AuthKey_<id>.p8, build-keychain.pass (đổi bằng APPLE_KEYS)
-#   ~/Library/Keychains/c358-build.keychain-db   chứa chứng chỉ (đổi bằng KEYCHAIN)
+#   KEYCHAIN=<đường dẫn>                 keychain chứa chứng chỉ; bỏ trống thì đọc dòng KEYCHAIN= trong asc-api.env
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -16,7 +16,8 @@ trap 'rm -rf "$work"' EXIT
 # Kiểm tra khoá trước khi biên dịch, để thiếu gì thì biết ngay.
 if [ "${SIGN:-}" != - ]; then
   keys=${APPLE_KEYS:-$HOME/keystores/apple}
-  export KEYCHAIN="${KEYCHAIN:-$HOME/Library/Keychains/c358-build.keychain-db}"
+  export KEYCHAIN="${KEYCHAIN:-$(sed -n 's/^KEYCHAIN=//p' "$keys/asc-api.env" 2>/dev/null | head -1)}"
+  [ "$KEYCHAIN" ] || { echo "Cần KEYCHAIN=<đường dẫn keychain chứa chứng chỉ Developer ID>" >&2; exit 1; }
   for f in "$keys/asc-api.env" "$keys/build-keychain.pass" "$KEYCHAIN"; do
     [ -f "$f" ] || { echo "Thiếu $f" >&2; exit 1; }
   done

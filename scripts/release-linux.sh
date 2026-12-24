@@ -20,7 +20,9 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 app="$tmp/deb/opt/esu-ide"
 mkdir -p "$app/resources" "$tmp/deb/usr/bin" "$tmp/deb/usr/share/applications" "$tmp/deb/usr/share/icons/hicolor/scalable/apps" "$tmp/deb/DEBIAN" dist
 cp "$out/$t/release/esu" "$out/esu-sec/$t/release/esu-sec" "$app/"
-cp -R target/semgrep target/gitleaks third-party/NOTICE.md "$app/resources/"
+cp -R target/semgrep target/gitleaks LICENSE NOTICE third-party/NOTICE.md "$app/resources/"
+python3 scripts/licenses.py "$app/resources/THIRD-PARTY-LICENSES.txt"
+mkdir -p "$tmp/deb/usr/share/doc/esu-ide"; cat NOTICE LICENSE > "$tmp/deb/usr/share/doc/esu-ide/copyright"
 cp scripts/gitleaks.toml "$app/resources/gitleaks/"
 cp assets/icon.svg "$tmp/deb/usr/share/icons/hicolor/scalable/apps/esu-ide.svg"
 cp assets/esu-ide.desktop "$tmp/deb/usr/share/applications/"
@@ -31,6 +33,7 @@ Version: $version
 Architecture: $deb
 Maintainer: Esu IDE <esu-ide@localhost>
 Section: devel
+Homepage: https://github.com/ezcon-dev/ezcon-ide
 Priority: optional
 Installed-Size: $(du -sk "$tmp/deb" | cut -f1)
 Depends: libc6 (>= 2.35), libstdc++6, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libfontconfig1, libfreetype6, libwayland-client0, libvulkan1, git, curl, ca-certificates

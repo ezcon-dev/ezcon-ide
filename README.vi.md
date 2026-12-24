@@ -1,0 +1,80 @@
+# Esu IDE
+
+[English](README.md)
+
+Trình soạn mã cho người mở nhiều dự án cùng lúc. Một cửa sổ chứa tất cả, dự án không dùng tới thì ngủ và trả lại RAM, mỗi dự án dùng được một tài khoản Claude riêng.
+
+Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron, không webview.
+
+![Esu IDE đang mở một dự án](docs/images/screenshot.png)
+
+> **Bản đầu.** macOS được thử nhiều nhất. Bản Linux và Windows mới hơn. Nếu gặp lỗi, hãy [báo cho chúng tôi](https://github.com/ezcon-dev/ezcon-ide/issues).
+
+## Làm được gì
+
+- **Nhiều dự án, một cửa sổ.** Bấm một cái là chuyển. Dự án rảnh sẽ nguội rồi ngủ: language server và tiến trình của nó dừng lại, còn tab, vị trí con trỏ và chữ chưa lưu được giữ trên đĩa. Bạn đặt ngân sách RAM.
+- **Hiểu mã mà không cần cài gì.** Tô màu, nhắc lệnh, báo lỗi khi đang gõ, tìm mọi nơi dùng và đổi tên trên cả dự án đều chạy không cần language server. Máy có sẵn rust-analyzer, gopls… thì Esu IDE dùng thêm.
+- **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, xin quyền, duyệt kế hoạch, lịch sử phiên, sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
+- **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho.
+- **Terminal, task và debug** qua Debug Adapter Protocol.
+- **Kiểm tra bảo mật.** Lỗ hổng đã biết trong thư viện (đối chiếu ngay trên máy), quét mã theo OWASP Top 10 bằng Semgrep, tìm khoá bị lộ bằng Gitleaks.
+- **Extension** chạy bằng WebAssembly trong sandbox và phải xin từng quyền. Không dùng được extension của VS Code.
+- **Giao diện tiếng Việt và tiếng Anh.** Thêm ngôn ngữ khác bằng extension.
+
+## Cài đặt
+
+Tải gói ở [trang phát hành](https://github.com/ezcon-dev/ezcon-ide/releases). Nếu ở đó chưa có gì, hãy build từ mã nguồn.
+
+| Hệ điều hành | File |
+|---|---|
+| macOS 12 trở lên, chip Apple và Intel | `Esu-IDE-<phiên bản>-macos.dmg` |
+| Windows 10 (1809) trở lên, x64 | `Esu-IDE-<phiên bản>-windows-x64-setup.exe`, hoặc bản `.zip` |
+| Debian, Ubuntu 22.04 trở lên, x64 và ARM64 | `.deb` |
+| Linux khác có glibc 2.35 trở lên | `.tar.xz`, giải nén rồi chạy `esu` |
+
+Bản macOS được ký và Apple công chứng. Bộ cài Windows chưa ký bằng chứng chỉ của Microsoft nên SmartScreen có thể cảnh báo. Đối chiếu file tải về bằng `SHA256SUMS` trên trang phát hành.
+
+Máy Mac dùng chip Intel không quét OWASP được, vì Semgrep không có bản cho chip này.
+
+Không bắt buộc: [Claude Code](https://claude.com/claude-code) để dùng khung Claude, và language server cho ngôn ngữ bạn dùng.
+
+## Build từ mã nguồn
+
+Cần [Rust](https://rustup.rs) bản stable mới và Git.
+
+```sh
+git clone https://github.com/ezcon-dev/ezcon-ide.git
+cd ezcon-ide
+cargo run --release -p esu-app
+```
+
+- **macOS:** cài Xcode Command Line Tools (`xcode-select --install`).
+- **Linux:** cài các gói ghi trong [release.yml](.github/workflows/release.yml), phần `linux`.
+- **Windows:** cài Visual Studio Build Tools kèm Windows SDK, và thêm thư mục chứa `fxc.exe` vào `PATH`.
+
+Build kiểu này không kèm các bộ quét. Muốn có gói đầy đủ, dùng `scripts/bundle.sh` (app macOS), `scripts/release-linux.sh` hoặc `scripts/release-windows.sh`.
+
+## App kết nối tới đâu
+
+Không thu thập số liệu, không cần tài khoản Esu IDE. App kết nối tới:
+
+| Dịch vụ | Khi nào | Cách tắt |
+|---|---|---|
+| Trang phát hành của dự án này trên GitHub | Lúc mở app và mỗi 6 giờ, để hỏi bản mới. Chỉ bản đóng gói | Cài đặt |
+| OSV, CVE List, CISA KEV, FIRST EPSS | Vài giờ một lần, để tải dữ liệu lỗ hổng. Không gửi tên thư viện của bạn | Cài đặt |
+| semgrep.dev | Lần đầu quét OWASP, để tải bộ luật | Không chạy quét |
+| Marketplace extension | Chỉ những nơi bạn tự thêm | Bỏ marketplace |
+
+Claude Code, language server, Git và extension tự mở kết nối của chúng.
+
+## Đóng góp
+
+Báo lỗi, bản dịch và mã nguồn đều được hoan nghênh, bằng tiếng Việt hoặc tiếng Anh. Xem [CONTRIBUTING.md](CONTRIBUTING.md). Lỗ hổng bảo mật xin báo [kín](SECURITY.md), đừng mở issue.
+
+Tài liệu: [viết extension](docs/EXTENSIONS.md), [API marketplace](docs/MARKETPLACE-API.md), [ghi chú thiết kế](docs/ESU-IDE-PLAN.md).
+
+## Giấy phép
+
+[Apache License 2.0](LICENSE). Gói phát hành còn chứa Semgrep, Gitleaks và các phần khác theo [giấy phép riêng](third-party/NOTICE.md).
+
+Esu IDE là dự án độc lập, không do Anthropic, Semgrep, Gitleaks hay Microsoft làm ra hoặc bảo trợ. Claude là nhãn hiệu của Anthropic.

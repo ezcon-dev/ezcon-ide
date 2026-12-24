@@ -16,7 +16,8 @@ sh scripts/fetch-gitleaks.sh windows x64
 name="Esu-IDE-$version-windows-x64" dir=target/windows
 rm -rf "$dir"; mkdir -p "$dir/$name/resources" dist
 cp target/$t/release/esu.exe target/esu-sec/$t/release/esu-sec.exe "$dir/$name/"
-cp -R target/semgrep target/gitleaks third-party/NOTICE.md "$dir/$name/resources/"
+cp -R target/semgrep target/gitleaks LICENSE NOTICE third-party/NOTICE.md "$dir/$name/resources/"
+python scripts/licenses.py "$dir/$name/resources/THIRD-PARTY-LICENSES.txt"
 cp scripts/gitleaks.toml "$dir/$name/resources/gitleaks/"
 rm -f "dist/$name.zip"
 powershell -NoProfile -Command "Compress-Archive -Path '$dir/$name' -DestinationPath 'dist/$name.zip'"

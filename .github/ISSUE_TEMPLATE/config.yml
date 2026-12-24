@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question / Hỏi đáp
+    url: https://github.com/ezcon-dev/ezcon-ide/discussions
+    about: Ask how something works or share an idea
+  - name: Security problem / Lỗ hổng bảo mật
+    url: https://github.com/ezcon-dev/ezcon-ide/security/advisories/new
+    about: Report it privately

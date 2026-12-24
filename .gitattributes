@@ -1,0 +1,4 @@
+* text=auto
+# Script phải giữ LF cả khi lấy mã về trên Windows, nếu không Git Bash không chạy được.
+*.sh text eol=lf
+*.svg text eol=lf

@@ -1,0 +1,32 @@
+# Kiểm mỗi pull request và mỗi lần đẩy lên main. Không dùng khoá nào.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-22.04, macos-15, windows-2022] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --no-fail-fast -p esu-core -p esu-ext
+      - run: cargo test --locked --manifest-path engines/esu-sec/Cargo.toml
+      # Phần giao diện cần nhiều thư viện hệ thống nên chỉ kiểm đầy đủ trên Linux.
+      - if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends
+          clang cmake pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+          libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libx11-dev libfontconfig-dev libfreetype-dev libvulkan-dev libzstd-dev libglib2.0-dev
+          && cargo test --locked -p esu-app
