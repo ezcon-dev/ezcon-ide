@@ -96,6 +96,8 @@ pub struct AppState {
     pub theme: String,
     /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
     pub source_first: bool,
+    /// Nhắc phần tiếp theo khi gõ prompt. Tắt sẵn: chữ chưa gửi cũng tới Claude và tốn hạn mức.
+    pub prompt_hints: bool,
     pub cve: CveSettings,
     /// Tài khoản Claude người dùng đã tự kết nối. `None` là dữ liệu từ bản cũ.
     pub accounts: Option<Vec<Profile>>,

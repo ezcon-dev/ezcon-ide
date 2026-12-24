@@ -54,6 +54,28 @@ pub fn list(p: &Profile, root: &Path, limit: usize) -> Vec<Session> {
     }).take(limit).collect()
 }
 
+/// Câu người dùng đã gõ trong `limit` phiên gần nhất, kèm giờ sửa của phiên (giây Unix).
+/// Chỉ đọc phần cuối mỗi phiên, vì một phiên có thể dài hàng trăm MB.
+pub fn asked(p: &Profile, root: &Path, limit: usize) -> Vec<(u64, String)> {
+    const TAIL: u64 = 16 << 20;
+    let mut v: Vec<_> = std::fs::read_dir(dir(p, root)).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let mut out = vec![];
+    for (at, path) in v.into_iter().take(limit) {
+        let Ok(mut f) = std::fs::File::open(path) else { continue };
+        let size = f.metadata().map_or(0, |m| m.len());
+        if f.seek(SeekFrom::Start(size.saturating_sub(TAIL))).is_err() { continue }
+        let at = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        // Kết quả công cụ cũng là dòng "user" và thường rất dài.
+        out.extend(BufReader::new(f).split(b'\n').map_while(Result::ok).filter(|l| l.len() < 64 << 10).filter_map(|l| {
+            let l = std::str::from_utf8(&l).ok().filter(|l| l.contains("\"type\":\"user\"") && !l.contains("\"tool_result\""))?;
+            Some((at, typed(&serde_json::from_str(l).ok()?)?))
+        }));
+    }
+    out
+}
+
 /// Tên phiên: tên người dùng đặt, rồi tên Claude đặt, rồi câu hỏi đầu tiên.
 pub fn title(p: &Profile, root: &Path, id: &str) -> Option<String> {
     valid(id).then(|| title_of(&dir(p, root).join(format!("{id}.jsonl"))))?

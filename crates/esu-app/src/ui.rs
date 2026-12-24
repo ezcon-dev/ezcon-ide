@@ -173,6 +173,10 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bo
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str) -> Stateful<Div> {
+    tinted_button(id, name, label, MUT)
+}
+
+pub fn tinted_button(id: impl Into<ElementId>, name: IconName, label: &'static str, colour: u32) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -186,7 +190,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str
         .cursor_pointer()
         .hover(|s| s.bg(c(SELECT)))
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
-        .child(icon(name, 14., MUT))
+        .child(icon(name, 14., colour))
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {

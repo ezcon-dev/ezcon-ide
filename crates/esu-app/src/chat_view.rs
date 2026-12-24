@@ -8,7 +8,7 @@ use crate::ui::*;
 use crate::view::faint;
 use esu_core::touch::{self, Touch};
 use gpui_kit::assets::IconName as I;
-use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, MoveDown, MoveUp, OutdentInline, Paste, Textarea};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, MoveDown, MoveToNextWord, MoveUp, OutdentInline, Paste, Textarea};
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -419,6 +419,10 @@ impl Esu {
         };
         let model = self.model_name();
         let effort = self.effort();
+        let on = self.hint.on;
+        let hint = tinted_button("c-hint", I::Sparkles, t("Nhắc phần tiếp theo của prompt bằng AI. Bấm để bật hoặc tắt."), if on { ACC } else { MUT }).role(Role::Switch).when(on, |d| d.bg(c(SELECT)))
+            .on_click(cx.listener(|this, _, w, cx| { this.toggle_hint(cx); this.chat_input.update(cx, |i, cx| i.focus(w, cx)) }));
+        let (room, line) = (self.ghost_room(cx), self.chat_input.read(cx).line_height().unwrap_or(px(20.)));
         let bar = div().flex().items_center().gap(px(2.))
             .child(act("c-attach", I::Plus, t("Đính kèm file"), Act::Attach, cx))
             .child(icon_button("c-menu", I::SquareSlash, t("Mọi lệnh")).on_click(cx.listener(|this, _, w, cx| {
@@ -427,6 +431,7 @@ impl Esu {
                 cx.notify();
             })))
             .child(act("c-agents", I::Bot, t("Giao việc cho agent"), Act::Agents, cx))
+            .child(hint)
             .children(pct.map(|n| word("c-ctx", format!("{n:.0}%"), t("Đã dùng bao nhiêu chỗ nhớ của phiên")).when(n >= 80., |d| d.text_color(c(RED))).on_click(cx.listener(|this, _, w, cx| this.show_context(w, cx)))))
             .child(div().flex_1().min_w(px(4.)))
             .child(word("c-model", if effort.is_empty() { model } else { format!("{model} {}", effort_name(&effort)) }, t("Đổi model")).when(self.models_menu.is_some(), |d| d.bg(c(SELECT)).text_color(c(INK))).on_click(cx.listener(|this, _, w, cx| this.act(Act::Model, w, cx))))
@@ -441,9 +446,10 @@ impl Esu {
                 .capture_action(cx.listener(|this, _: &Escape, _, cx| if this.models_menu.take().is_some() { cx.stop_propagation(); cx.notify() }))
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| if this.menu.is_some() { cx.stop_propagation(); this.move_menu(-1, cx) }))
                 .capture_action(cx.listener(|this, _: &MoveDown, _, cx| if this.menu.is_some() { cx.stop_propagation(); this.move_menu(1, cx) }))
-                .capture_action(cx.listener(|this, _: &IndentInline, w, cx| if this.menu.is_some() { cx.stop_propagation(); this.accept_menu(w, cx) }))
+                .capture_action(cx.listener(|this, _: &IndentInline, w, cx| if this.menu.is_some() { cx.stop_propagation(); this.accept_menu(w, cx) } else if this.take_hint(false, w, cx) { cx.stop_propagation() }))
+                .capture_action(cx.listener(|this, _: &MoveToNextWord, w, cx| if this.take_hint(true, w, cx) { cx.stop_propagation() }))
                 .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| { cx.stop_propagation(); this.next_mode(cx) }))
-                .capture_action(cx.listener(|this, _: &Escape, _, cx| if this.menu.take().is_some() { cx.stop_propagation(); cx.notify() }))
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| if this.menu.take().is_some() { cx.stop_propagation(); cx.notify() } else if this.drop_ghost(cx) { cx.stop_propagation() }))
                 .capture_action(cx.listener(|this, _: &Paste, w, cx| if this.paste(w, cx) { cx.stop_propagation() }))
                 .capture_action(cx.listener(|this, _: &Enter, w, cx| {
                     if this.models_menu.is_some() {
@@ -460,7 +466,7 @@ impl Esu {
                         this.accept_menu(w, cx);
                     }
                 }))
-                .child(chips).children(queue).child(Textarea::new(&self.chat_input)).child(bar).children(self.model_menu(cx)))
+                .child(chips).children(queue).child(div().relative().text_sm().child(Textarea::new(&self.chat_input).when(room > 0, |d| d.pb(line * room as f32 + px(8.)))).children(self.ghost_layer(cx))).child(bar).children(self.model_menu(cx)))
             .into_any_element()
     }
 }

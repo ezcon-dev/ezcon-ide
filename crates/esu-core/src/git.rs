@@ -51,6 +51,12 @@ pub fn status(root: &Path) -> Result<Status> {
     Ok(parse_status(&String::from_utf8_lossy(&out)))
 }
 
+/// Dòng đầu của các commit gần nhất; trống khi không phải kho git.
+pub fn subjects(root: &Path, limit: usize) -> Vec<String> {
+    let out = run(git(root).args(["log", "--no-merges", "--format=%s", "-n"]).arg(limit.to_string())).unwrap_or_default();
+    String::from_utf8_lossy(&out).lines().map(Into::into).collect()
+}
+
 /// Thư mục gốc của kho chứa `root`; với worktree là kho chính. `None` khi không nằm trong kho nào.
 pub fn main_root(root: &Path) -> Option<PathBuf> {
     let out = run(git(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])).ok()?;

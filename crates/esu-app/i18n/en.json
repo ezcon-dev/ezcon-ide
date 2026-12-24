@@ -982,5 +982,13 @@
  "Bản chép đang làm việc ở tab bên cạnh": "The copy is working in the next tab",
  "Chép hội thoại sang tab mới": "Copy the conversation to a new tab",
  "Giao việc cho một bản chép của hội thoại, bạn ở lại đây": "Give a task to a copy of the conversation and stay here",
- "Chép hội thoại rồi chuyển sang bản chép để thử hướng khác": "Copy the conversation and switch to the copy to try another direction"
+ "Chép hội thoại rồi chuyển sang bản chép để thử hướng khác": "Copy the conversation and switch to the copy to try another direction",
+ "Nhắc phần tiếp theo của prompt bằng AI. Bấm để bật hoặc tắt.": "Suggest the rest of your prompt with AI. Click to turn on or off.",
+ "Nhắc prompt đã tắt": "Prompt suggestions are off",
+ "Nhắc prompt đã bật: ngừng gõ một chút là có gợi ý, bấm Tab để nhận. Chữ đang gõ được gửi tới Claude và tính vào hạn mức của tài khoản.": "Prompt suggestions are on: pause while typing to get one, press Tab to accept. What you type is sent to Claude and counts toward the account's usage limit.",
+ "Nhắc prompt nghỉ {} phút: {why}": "Prompt suggestions paused for {} minutes: {why}",
+ "Không ghi được vào .esu: {e:#}": "Could not write to .esu: {e:#}",
+ "Ngữ cảnh chung cho gợi ý (.esu/context.md)": "Shared context for suggestions (.esu/context.md)",
+ "Đọc dự án rồi tạo `.esu/context.md`, dài không quá một trang, để gợi ý prompt cho cả nhóm. Gồm: mục tiêu của dự án, thuật ngữ hay dùng, quy ước phải giữ, và thế nào là làm xong một việc. Chỉ ghi điều thấy được trong dự án, không ghi khoá hay thông tin cá nhân. Xong thì hỏi tôi có muốn thêm dòng `@.esu/context.md` vào CLAUDE.md để ai dùng Claude Code ngoài Esu IDE cũng đọc được không.": "Read the project and create `.esu/context.md`, at most one page, to guide prompt suggestions for the whole team. Cover the goal of the project, common terms, conventions to keep, and what counts as done. Write only what you can see in the project, with no keys or personal details. Then ask me whether to add the line `@.esu/context.md` to CLAUDE.md, so people who use Claude Code outside Esu IDE read it too.",
+ "{} là liên kết": "{} is a link"
 }

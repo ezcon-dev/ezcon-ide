@@ -15,7 +15,7 @@ Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron, không we
 - **Nhiều dự án, một cửa sổ.** Bấm một cái là chuyển. Dự án rảnh sẽ nguội rồi ngủ: language server và tiến trình của nó dừng lại, còn tab, vị trí con trỏ và chữ chưa lưu được giữ trên đĩa. Bạn đặt ngân sách RAM.
 - **Hiểu mã mà không cần cài gì.** Tô màu, nhắc lệnh, báo lỗi khi đang gõ, tìm mọi nơi dùng và đổi tên trên cả dự án đều chạy không cần language server. Máy có sẵn rust-analyzer, gopls… thì Esu IDE dùng thêm.
 - **Đọc được tài liệu, không chỉ sửa.** Markdown, LaTeX, PDF, Word, PowerPoint, bảng tính, CSV, sổ Jupyter, EPUB… mở ra thành trang đọc. Bấm một cái để về mã nguồn, hoặc xem cả hai cạnh nhau.
-- **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
+- **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, nhắc phần tiếp theo khi gõ prompt (tuỳ chọn), sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
 - **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho.
 - **Terminal, task và debug** qua Debug Adapter Protocol.
 - **Kiểm tra bảo mật.** Lỗ hổng đã biết trong thư viện (đối chiếu ngay trên máy), quét mã theo OWASP Top 10 bằng Semgrep, tìm khoá bị lộ bằng Gitleaks, tìm mã độc trong dự án, commit, nhánh hoặc pull request bằng YARA-X.
