@@ -136,7 +136,7 @@ impl Render for Esu {
             .on_action(cx.listener(|this, a: &Switch, window, cx| this.activate(a.0, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| if this.cover == 1 { this.cover = 2 }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| if this.cover == 2 { this.cover = 0; cx.notify() }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| if this.cover > 0 && matches!(e.keystroke.key.as_str(), "escape" | "enter") { this.cover = 0; cx.notify() }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| if this.cover > 0 && !matches!(e.keystroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end") { this.cover = 0; cx.notify() }))
             .child(self.title(cx))
             .child(
                 div().flex_1().min_h_0().flex()
@@ -149,8 +149,8 @@ impl Render for Esu {
                         }
                         cx.notify();
                     }))
-                    .child(div().h_full().flex_none().on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.cover = 1; cx.notify() })).child(self.rail(cx))).child(self.activity(cx))
-                    .when(self.side_open, |d| d.child(div().w(px(side_w)).h_full().flex_none().on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.cover = 1; cx.notify() })).child(self.sidebar(cx))).child(split("split-side", Split::Side)))
+                    .child(self.rail(cx)).child(self.activity(cx))
+                    .when(self.side_open, |d| d.child(div().w(px(side_w)).h_full().flex_none().child(self.sidebar(cx))).child(split("split-side", Split::Side)))
                     .child(div().flex_1().min_w_0().h_full().child(main))
                     .when(self.chat_open, |d| d.child(split("split-chat", Split::Chat)).child(div().w(px(chat_w)).h_full().flex_none().child(self.chat(cx)))),
             )
@@ -237,8 +237,9 @@ impl Esu {
                                 .tooltip(|w, cx| component::tooltip::Tooltip::new(t("Đóng dự án")).build(w, cx))
                                 .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close_project(id, w, cx) }))
                                 .child(icon(I::X, 10., INK)))
-                            .context_menu(move |menu, _, _| {
+                            .context_menu(move |menu, _, cx| {
                                 let (a, b) = (me.clone(), me.clone());
+                                let _ = me.update(cx, |e, cx| { e.cover = 1; cx.notify() });
                                 menu.item(PopupMenuItem::new(t("Cho ngủ để giải phóng RAM")).disabled(asleep).on_click(move |_, _, cx| { let _ = a.update(cx, |this, cx| if let Some(ix) = this.projects.iter().position(|p| p.id == id) { this.sleep(ix, cx) }); }))
                                     .separator()
                                     .item(PopupMenuItem::new(t("Đóng dự án")).on_click(move |_, w, cx| { let _ = b.update(cx, |this, cx| this.close_project(id, w, cx)); }))
@@ -352,7 +353,7 @@ impl Esu {
                             .children(mark.filter(|m| m.0 != ' ').map(|(m, k)| div().text_size(px(11.)).text_color(c(k)).child(m.to_string()))))
                     }).collect()
                 })).track_scroll(&self.tree_scroll).size_full())
-                .context_menu({ let me = cx.entity().downgrade(); move |menu, _, cx| match me.upgrade() { Some(e) => e.read(cx).file_menu(menu, cx), None => menu } }),
+                .context_menu({ let me = cx.entity().downgrade(); move |menu, _, cx| match me.upgrade() { Some(e) => { e.update(cx, |e, cx| { e.cover = 1; cx.notify() }); e.read(cx).file_menu(menu, cx) } None => menu } }),
             )
             .into_any_element()
     }

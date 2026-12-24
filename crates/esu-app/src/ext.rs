@@ -68,6 +68,7 @@ impl Esu {
         i18n::set(code, extra.as_deref());
         ui::palette(&self.theme, on.iter().flat_map(|l| &l.manifest.contributes.themes).find(|x| x.name == self.theme).map(|x| &x.colors));
         ui::theme(cx);
+        for t in self.projects.iter().flat_map(|p| &p.tabs) { if let crate::project::Tab::Web(w) = t { w.clone().update(cx, |w, cx| w.recolor(cx)) } }
         let servers: Vec<lsp::ExtraServer> = on.iter().flat_map(|l| &l.manifest.contributes.servers).map(|s| (s.language.clone(), s.extensions.clone(), s.program.clone(), s.args.clone(), s.install.clone())).collect();
         lsp::set_extra(&servers);
         crate::menus::set(cx);
