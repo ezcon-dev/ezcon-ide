@@ -175,6 +175,13 @@ impl Web {
         let _ = cx;
     }
 
+    /// Báo cho trang biết app đang dùng nền sáng hay tối.
+    pub fn recolor(&self, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(p) = &self.page { let _ = p.read(cx).set_theme(if luma_dark() { wry::Theme::Dark } else { wry::Theme::Light }); }
+        cx.notify();
+    }
+
     /// Đưa bàn phím vào trang, hoặc vào ô địa chỉ khi chưa có trang.
     pub fn grab(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.url.is_empty() { return self.address.update(cx, |a, cx| a.focus(window, cx)) }
