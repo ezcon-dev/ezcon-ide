@@ -5,6 +5,8 @@
 giấy phép nó khai trong Cargo.toml."""
 import json, pathlib, subprocess, sys
 
+# Windows mặc định in bằng bảng mã cũ, không có chữ tiếng Việt.
+sys.stdout.reconfigure(encoding="utf-8")
 root = pathlib.Path(__file__).resolve().parent.parent
 crates = {}
 for manifest in ["Cargo.toml", "engines/esu-sec/Cargo.toml"]:
