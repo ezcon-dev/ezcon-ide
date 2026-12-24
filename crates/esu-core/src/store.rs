@@ -5,6 +5,16 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Cách xem một tài liệu có mã nguồn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    #[default]
+    Source,
+    /// Mã nguồn bên trái, bản đọc bên phải.
+    Both,
+    Read,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabState {
@@ -13,6 +23,7 @@ pub struct TabState {
     pub scroll: f32,
     /// Tên file bản nháp khi có thay đổi chưa lưu.
     pub draft: Option<String>,
+    pub view: View,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +94,8 @@ pub struct AppState {
     /// Mã ngôn ngữ giao diện; trống thì theo hệ thống.
     pub language: String,
     pub theme: String,
+    /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
+    pub source_first: bool,
     pub cve: CveSettings,
     /// Tài khoản Claude người dùng đã tự kết nối. `None` là dữ liệu từ bản cũ.
     pub accounts: Option<Vec<Profile>>,
@@ -195,7 +208,7 @@ mod tests {
             root: "/p".into(),
             profile: None,
             state: State::Asleep,
-            tabs: vec![TabState { path: "/p/a.go".into(), cursor: 7, scroll: 1.5, draft: Some(draft.clone()) }],
+            tabs: vec![TabState { path: "/p/a.go".into(), cursor: 7, scroll: 1.5, draft: Some(draft.clone()), view: View::Both }],
             active_tab: 0,
             expanded: vec![],
             session: Some("s1".into()),

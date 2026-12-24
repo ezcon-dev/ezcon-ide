@@ -12,11 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 esu-core.workspace = true
+esu-doc.workspace = true
 esu-ext.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-channel = "2"
+# Cùng phiên bản với GPUI, để đưa trang PDF đã dựng cho nó vẽ.
+image = { version = "0.25", default-features = false }
 log = "0.4"
 lsp-types = { version = "0.97", features = ["proposed"] }
 # runtime_shaders: không cần cài Metal Toolchain của Xcode để biên dịch.

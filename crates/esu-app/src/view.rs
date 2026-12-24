@@ -8,6 +8,7 @@ use crate::ui::*;
 use esu_core::governor::State;
 use esu_core::codescan::Kind;
 use esu_core::security::{Finding, Level};
+use esu_core::store::View;
 use esu_core::{files, git};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::TitleBar;
@@ -63,6 +64,12 @@ pub fn dir_of(p: &Path) -> String {
 
 pub fn faint(t: impl Into<SharedString>) -> Div {
     div().min_w_0().truncate().text_size(px(11.)).text_color(c(MUT)).child(t.into())
+}
+
+/// Đường dẫn trên đầu khung; nút của khung nằm ở bên phải.
+fn crumbs(p: &Project, path: &Path) -> Div {
+    let text = p.rel(path).components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("  ›  ");
+    div().h(px(24.)).flex_none().flex().items_center().px(px(14.)).gap(px(5.)).text_size(px(12.)).text_color(c(MUT)).child(file_icon(path, 13.)).child(div().flex_1().min_w_0().truncate().child(text))
 }
 
 /// Bề rộng cột dự án và thanh công cụ.
@@ -465,6 +472,7 @@ impl Esu {
             let (name, colour, dirty) = match x {
                 Tab::File(f) => (name_of(&f.path), if f.conflict { RED } else if p.diagnostics.get(&f.path).is_some_and(|d| d.1.iter().any(|x| x.severity == 1)) { RED } else { INK }, f.dirty),
                 Tab::Image(i) => (name_of(&i.path), INK, false),
+                Tab::Doc(d) => (name_of(&d.path), INK, false),
                 Tab::Diff(d) => (if let Some(a) = &d.against { format!("{} ↔ {}", name_of(a), name_of(&d.path)) } else { format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }) }, INK, false),
                 Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
@@ -473,7 +481,7 @@ impl Esu {
                 .map(|d| if on { d.bg(c(BG)) } else { d.text_color(c(MUT)).hover(|s| s.bg(c(SIDE))) })
                 .on_click(cx.listener(move |this, _, w, cx| { if let Some(p) = this.cur_mut() { p.tab = i } this.focus_tab(w, cx); cx.notify() }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
-                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) => None }.map(|p| file_icon(p, 14.)))
+                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) => None }.map(|p| file_icon(p, 14.)))
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
                     .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close(i, w, cx) })))
@@ -490,7 +498,7 @@ impl Esu {
                 .child(div().flex_1().min_h_0().child(self.file_body(i, cx)))
         });
         let body = match &p.tabs[at] {
-            Tab::File(_) | Tab::Image(_) => self.file_body(at, cx),
+            Tab::File(_) | Tab::Image(_) | Tab::Doc(_) => self.file_body(at, cx),
             Tab::Diff(_) => self.diff(cx),
             Tab::Page(Page::Security) => self.security_page(cx),
             Tab::Page(Page::Code(k)) => { let k = *k; self.code_page(k, cx) },
@@ -515,28 +523,38 @@ impl Esu {
         let Some(p) = self.cur() else { return div().into_any_element() };
         match &p.tabs[i] {
             Tab::File(f) => {
-                let crumbs = p.rel(&f.path).components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("  ›  ");
                 let (path, conflict) = (f.path.clone(), f.conflict);
                 div().size_full().flex().flex_col()
-                    .child(div().h(px(24.)).flex_none().flex().items_center().px(px(14.)).gap(px(5.)).text_size(px(12.)).text_color(c(MUT)).child(file_icon(&f.path, 13.)).child(div().min_w_0().truncate().child(crumbs)))
+                    .child(crumbs(p, &f.path).children(esu_doc::Kind::of(&f.path).filter(|k| k.source()).map(|_| {
+                        let now = f.view;
+                        let pick = |id: &'static str, i: I, label: &'static str, to: View, cx: &mut Cx| {
+                            let path = f.path.clone();
+                            icon_button(id, i, label).size(px(20.)).when(now == to, |d| d.bg(c(SELECT))).on_click(cx.listener(move |this, _, w, cx| { this.set_view(&path, to, cx); this.focus_tab(w, cx) }))
+                        };
+                        div().flex_none().flex().gap(px(2.)).child(pick("view-source", I::Code, t("Mã nguồn"), View::Source, cx)).child(pick("view-both", I::Columns2, t("Mã nguồn và bản đọc"), View::Both, cx)).child(pick("view-read", I::BookOpen, t("Bản đọc"), View::Read, cx))
+                    })))
                     .when(conflict, |d| d.child(div().flex_none().flex().items_center().gap(px(10.)).px(px(14.)).py(px(6.)).bg(c(0x3a2422)).child(t("File đã đổi trên đĩa trong khi bạn đang sửa."))
                         .child(button("reload-file", t("Bỏ phần sửa, nạp bản trên đĩa"), false).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(f) = this.cur_mut().and_then(|p| p.find(&path)) { (f.dirty, f.conflict, f.seen) = (false, false, None) }
                             cx.notify();
                         })))))
                     .when(f.plain, |d| d.child(note(t("File lớn: đã tắt tô màu và language server để nhẹ máy.")).flex_none()))
-                    .child(div().flex_1().min_h_0().capture_action(cx.listener({
+                    .child(div().flex_1().min_h_0().flex().when(f.view != View::Read, |d| d.child(div().flex_1().min_w_0().h_full().capture_action(cx.listener({
                         // Tab chọn gợi ý như Enter; bảng gợi ý của editor chỉ nhận Enter.
                         let editor = f.editor.clone();
                         move |_, _: &IndentInline, window, cx| if editor.read(cx).completion_menu_state().open {
                             cx.stop_propagation();
                             window.defer(cx, |window, cx| if let Ok(k) = Keystroke::parse("enter") { window.dispatch_keystroke(k, cx); });
                         }
-                    })).child(Editor::new(&f.editor).h(relative(1.)).appearance(false).bordered(false)))
+                    })).child(Editor::new(&f.editor).h(relative(1.)).appearance(false).bordered(false))))
+                        .children(f.reader.clone().filter(|_| f.view != View::Source).map(|r| div().flex_1().min_w_0().h_full().when(f.view == View::Both, |d| d.border_l_1().border_color(c(LINE))).child(r))))
                     .into_any_element()
             }
             Tab::Image(i) => div().size_full().p(px(16.)).flex().items_center().justify_center()
                 .child(img(i.image.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain).with_fallback(|| note(t("Không đọc được ảnh này.")).into_any_element())).into_any_element(),
+            Tab::Doc(d) => div().size_full().flex().flex_col()
+                .child(crumbs(p, &d.path).children(d.reader.update(cx, |r, cx| r.tools(cx))))
+                .child(div().flex_1().min_h_0().child(d.reader.clone())).into_any_element(),
             _ => div().into_any_element(),
         }
     }

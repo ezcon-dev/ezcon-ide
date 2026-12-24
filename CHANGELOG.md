@@ -2,6 +2,14 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
+## 0.3.0 (2026-12-24)
+
+### Added
+
+- Reading view for Markdown, LaTeX, reStructuredText, AsciiDoc, Org, HTML, Jupyter notebooks, CSV, SVG and Mermaid. Switch between source, side by side and reading with one click or Shift+Cmd/Ctrl+V. A setting opens the source first instead.
+- Viewers for PDF, Word, PowerPoint, OpenDocument, spreadsheets, EPUB, RTF and the file list of archives. PDFs reload when the file changes.
+- Formulas and Mermaid diagrams are drawn in the app. Images from the network are never loaded.
+
 ## 0.2.1 (2026-12-24)
 
 ### Added
