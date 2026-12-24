@@ -51,6 +51,24 @@ pub fn status(root: &Path) -> Result<Status> {
     Ok(parse_status(&String::from_utf8_lossy(&out)))
 }
 
+/// Dấu vân tay của mọi kho trong dự án: khác lần trước là có người hoặc công cụ vừa sửa file, commit hay đổi nhánh.
+/// `None` khi có kho không đọc được, để không báo nhầm.
+pub fn print(root: &Path) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    for dir in find(root) {
+        let at = root.join(&dir);
+        let s = status(&at).ok()?;
+        (dir, s.branch, s.ahead).hash(&mut h);
+        for f in s.files {
+            // File đã sửa từ trước mà sửa tiếp thì trạng thái git không đổi, chỉ giờ sửa đổi.
+            let time = std::fs::metadata(at.join(&f.path)).and_then(|m| m.modified()).ok();
+            (f.path, f.index, f.work, time).hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
 /// Một kho trong dự án. `dir` tính từ thư mục dự án, trống là chính thư mục đó.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
@@ -546,6 +564,27 @@ mod tests {
         assert_eq!(all.iter().map(|r| (r.dir.as_path(), r.status.files.len())).collect::<Vec<_>>()[..3], [("a", 1), ("b", 0), ("nhóm/c", 1)].map(|(p, n)| (Path::new(p), n)));
         run(git(&d).args(["init", "-q"])).unwrap();
         assert_eq!(find(&d)[0], PathBuf::new());
+    }
+
+    #[test]
+    fn print_changes_with_the_files() {
+        let d = repo();
+        let mut last = print(&d).unwrap();
+        assert_eq!(print(&d), Some(last));
+        let mut changed = |what: &str| {
+            let now = print(&d).unwrap();
+            assert_ne!(now, last, "{what}");
+            last = now;
+        };
+        std::fs::write(d.join("a"), "1").unwrap();
+        changed("file mới");
+        let f = std::fs::File::options().append(true).open(d.join("a")).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        changed("sửa tiếp file đã khác");
+        save(&d, "a", "2");
+        changed("commit");
+        std::fs::write(d.join(".git/HEAD"), "hỏng").unwrap();
+        assert_eq!(print(&d), None);
     }
 
     #[test]

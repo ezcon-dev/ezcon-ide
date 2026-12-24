@@ -880,5 +880,7 @@
  "Đã có Esu IDE {v}": "Esu IDE {v} is available",
  "Đã tải xong Esu IDE {v}": "Esu IDE {v} is downloaded",
  "Để sau": "Later",
- "Khoá này không ứng với assets/update.pub": "This key does not match assets/update.pub"
+ "Khoá này không ứng với assets/update.pub": "This key does not match assets/update.pub",
+ "Claude đang chờ bạn": "Claude is waiting for you",
+ "Có thay đổi mới": "New changes"
 }

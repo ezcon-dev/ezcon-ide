@@ -13,7 +13,7 @@ use esu_core::search::{self, Query};
 use esu_core::store::{AppState, CveSettings, Layout, ProjectState, Store, TabState};
 use esu_core::term::{self, Terminal};
 use esu_core::touch::{self, Touch};
-use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, tasks};
+use esu_core::{agent, codescan, dap, files, git, lsp, process, progress, security, sessions, tasks};
 use esu_ext::install::Extensions;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, RopeExt as _, TextareaState};
 use gpui_kit::*;
@@ -640,7 +640,8 @@ impl Esu {
             return;
         }
         if let Some(p) = self.cur_mut() {
-            p.last = Instant::now();
+            // Những gì người dùng vừa tự sửa không phải tin mới.
+            (p.last, p.print) = (Instant::now(), None);
         }
         // Chữ đang gõ dở đi theo tab Claude của nó, không theo sang dự án khác.
         if self.active != ix {
@@ -650,7 +651,7 @@ impl Esu {
         }
         (self.results, self.menu, self.models_menu, self.past) = (None, None, None, None);
         let p = &mut self.projects[ix];
-        p.last = Instant::now();
+        (p.last, p.news) = (Instant::now(), false);
         let asleep = p.state == State::Asleep;
         p.state = State::Awake;
         if asleep {
@@ -734,6 +735,7 @@ impl Esu {
         }
         let old = &self.projects[ix];
         let mut fresh = Project::new(old.id, saved);
+        (fresh.outside, fresh.news) = (old.outside, old.news);
         // Tên tab và chữ gõ dở nhẹ, giữ lại để mở ra là thấy ngay.
         for c in old.chats() {
             if let Some(n) = fresh.chats_mut().find(|n| n.session == c.session) {
@@ -1868,6 +1870,18 @@ impl Esu {
             self.reindex(self.active, cx);
             self.wake_servers(cx);
         }
+        // Dự án nền: xem có ai sửa gì không, mỗi dự án 20 giây một lần và không cùng lúc.
+        for (_, p) in self.projects.iter().enumerate().filter(|(i, p)| *i != self.active && p.state != State::Asleep && (n + *i as u64) % 5 == 0) {
+            let root = p.root.clone();
+            self.background(p.id, cx, move || git::print(&root), |this, ix, now, _| {
+                let Some(now) = now.filter(|_| ix != this.active) else { return };
+                let p = &mut this.projects[ix];
+                // Claude đang làm thì đã có dấu riêng, xong việc mới báo.
+                p.news |= p.print.replace(now).is_some_and(|old| old != now) && !matches!(p.pulse(), Pulse::Working | Pulse::Waiting);
+            });
+        }
+        let own: Vec<_> = self.projects.iter().map(|p| (p.root.clone(), p.chats().filter(|c| c.agent.is_some()).filter_map(|c| c.session.clone()).collect())).collect();
+        let accounts = self.profiles.clone();
         // Đo ở luồng nền: duyệt cây tiến trình tốn vài mili giây.
         let jobs: Vec<_> = self.projects.iter().map(|p| {
             let lsp: Vec<i32> = p.servers.values().map(|s| s.pid()).collect();
@@ -1877,16 +1891,19 @@ impl Esu {
         }).collect();
         let t = cx.background_executor().spawn(async move {
             let shell = process::footprint(std::process::id() as i32).unwrap_or(0);
-            let all: Vec<_> = jobs.into_iter().map(|(id, g)| (id, g.map(|v| v.into_iter().map(process::tree_footprint).sum::<u64>()))).collect();
+            let live: Vec<_> = accounts.iter().flat_map(sessions::live).collect();
+            let all: Vec<_> = jobs.into_iter().zip(outside(&own, &live)).map(|((id, g), o)| (id, g.map(|v| v.into_iter().map(process::tree_footprint).sum::<u64>()), o)).collect();
             (shell, all)
         });
         cx.spawn(async move |this, cx| {
             let (shell, all) = t.await;
             let _ = this.update(cx, |this, cx| {
                 this.shell_ram = shell;
-                for (id, ram) in all {
+                let here = this.cur().map(|p| p.id);
+                for (id, ram, outside) in all {
                     if let Some(p) = this.by_id(id) {
                         p.ram = ram;
+                        p.news |= std::mem::replace(&mut p.outside, outside).is_some() && outside.is_none() && here != Some(id);
                     }
                 }
                 this.reclaim(cx);

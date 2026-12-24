@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 
 pub type Cx<'a> = Context<'a, Esu>;
 
+fn pulse_name(p: Pulse) -> Option<&'static str> {
+    Some(match p {
+        Pulse::Waiting => t("Claude đang chờ bạn"),
+        Pulse::Working => t("Claude đang làm"),
+        Pulse::News => t("Có thay đổi mới"),
+        Pulse::Still => return None,
+    })
+}
+
 fn level(l: Level) -> (&'static str, u32) {
     match l {
         Level::Critical => (t("Nghiêm trọng"), RED),
@@ -176,14 +185,17 @@ impl Esu {
             .children(self.projects.iter().enumerate().map(|(i, p)| {
                 let on = i == self.active;
                 let asleep = p.state == State::Asleep;
-                let waiting = p.chats().any(|c| c.waiting());
-                let label = SharedString::from(format!("{}, {}", p.name, p.profile.as_ref().map_or(t("chưa chọn tài khoản"), |a| &a.name)));
+                let pulse = p.pulse();
+                let mut label = format!("{}, {}", p.name, p.profile.as_ref().map_or(t("chưa chọn tài khoản"), |a| &a.name));
+                if let Some(s) = pulse_name(pulse) { label = format!("{label} · {s}") }
+                let label = SharedString::from(label);
                 let used: u64 = p.ram.iter().sum();
                 let (id, me) = (p.id, cx.entity().downgrade());
                 let row = SharedString::from(format!("rail-{id}"));
                 div().group(row.clone()).flex().flex_col().items_center().gap(px(4.)).flex_none()
-                    .child(
-                        div().id(("project", i)).role(Role::Button).aria_label(label.clone()).relative().size(px(40.)).rounded(px(9.)).flex().items_center().justify_center().cursor_pointer()
+                    .child(div().relative().size(px(40.))
+                        .children(match pulse { Pulse::Working => Some(ripple(GRN, 1800)), Pulse::Waiting => Some(ripple(ACC, 900)), _ => None }.map(|r| r.absolute().left_0().top_0()))
+                        .child(div().id(("project", i)).role(Role::Button).aria_label(label.clone()).relative().size(px(40.)).rounded(px(9.)).flex().items_center().justify_center().cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
                             .map(|d| if on { d.bg(c(0x3a2a22)).border_2().border_color(c(ACC)) } else if asleep { d.border_1().border_dashed().border_color(c(0x59616a)).text_color(c(MUT)) } else { d.bg(c(0x2a2e34)).border_1().border_color(c(0x3a4048)) })
                             .when(self.rail_menu != Some(id), |d| d.tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx)))
@@ -191,8 +203,6 @@ impl Esu {
                             .on_hover(cx.listener(move |this, over: &bool, _, cx| if !over && this.rail_menu.take().is_some() { cx.notify() }))
                             .on_click(cx.listener(move |this, _, w, cx| this.activate(i, w, cx)))
                             .child(p.initials())
-                            .children(self.account_colour(p).map(|k| div().absolute().right(px(-4.)).top(px(-4.)).size(px(11.)).rounded_full().bg(c(k)).border_2().border_color(c(DEEP))))
-                            .when(waiting, |d| d.child(div().absolute().left(px(-5.)).top(px(-5.)).size(px(14.)).rounded_full().bg(c(ACC)).text_color(c(0x1d0f08)).text_size(px(10.)).flex().items_center().justify_center().child("!")))
                             // Chỉ hiện khi rê chuột vào, để thanh dự án không rối.
                             .child(div().id(("project-close", i)).role(Role::Button).aria_label(t("Đóng dự án")).absolute().right(px(-5.)).bottom(px(-5.)).size(px(17.)).rounded_full().flex().items_center().justify_center().bg(c(0x3a4048)).border_1().border_color(c(DEEP)).opacity(0.).group_hover(row, |s| s.opacity(1.)).hover(|s| s.bg(c(ACC)))
                                 .tooltip(|w, cx| component::tooltip::Tooltip::new(t("Đóng dự án")).build(w, cx))
@@ -203,7 +213,12 @@ impl Esu {
                                 menu.item(PopupMenuItem::new(t("Cho ngủ để giải phóng RAM")).disabled(asleep).on_click(move |_, _, cx| { let _ = a.update(cx, |this, cx| if let Some(ix) = this.projects.iter().position(|p| p.id == id) { this.sleep(ix, cx) }); }))
                                     .separator()
                                     .item(PopupMenuItem::new(t("Đóng dự án")).on_click(move |_, w, cx| { let _ = b.update(cx, |this, cx| this.close_project(id, w, cx)); }))
-                            }),
+                            }))
+                        // Nằm ngoài ô, vì viền của ô vẽ sau và sẽ đè lên.
+                        .children(self.account_colour(p).map(|k| div().absolute().right(px(-4.)).top(px(-4.)).size(px(11.)).rounded_full().bg(c(k)).border_2().border_color(c(DEEP))))
+                        .when(pulse == Pulse::Waiting, |d| d.child(div().absolute().left(px(-5.)).top(px(-5.)).size(px(14.)).rounded_full().bg(c(ACC)).text_color(c(0x1d0f08)).text_size(px(10.)).flex().items_center().justify_center().child("!")))
+                        .when(pulse == Pulse::Working, |d| d.child(wave(GRN).absolute().left(px(5.)).bottom(px(-6.))))
+                        .when(pulse == Pulse::News, |d| d.child(bob(INK).absolute().left(px(-3.)).top(px(-3.)))),
                     )
                     .child(div().text_size(px(10.)).text_color(c(MUT)).child(if asleep { t("Ngủ").into() } else if used > 0 { bytes(used) } else { t("Thức").to_string() }))
             }))
@@ -721,7 +736,7 @@ impl Esu {
                         .child(div().truncate().child(pr.and_then(|x| x.commits.first()).map_or(t("Chưa có commit").into(), |x| x.subject.clone())))
                         .child(faint(pr.and_then(|x| x.commits.first()).map(|x| ago(today - x.time)).unwrap_or_default())))
                     .child(div().w(px(200.)).flex_none().flex().flex_col().gap(px(3.)).text_size(px(12.)).child(tr!("{e} lỗi, {w} cảnh báo, {} TODO", pr.map_or(0, |x| x.todos.len()))).child(faint(cve)))
-                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { State::Asleep => t("Ngủ").into(), _ if p.chats().any(Chat::working) => t("Claude đang làm").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
+                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { _ if pulse_name(p.pulse()).is_some() => pulse_name(p.pulse()).unwrap_or("").into(), State::Asleep => t("Ngủ").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
             }))
             .child(faint(t("Cột xanh là số commit mỗi ngày trong 14 ngày gần nhất."))).into_any_element()
     }

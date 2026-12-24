@@ -2,6 +2,16 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
+## 0.2.1 (2026-12-24)
+
+### Added
+
+- The project bar moves when something happens: a green wave while Claude works, a fast orange pulse when Claude waits for you, and a bouncing dot when a project you are not looking at has changed. Claude sessions running in VS Code or a terminal count too.
+
+### Fixed
+
+- The border of a project tile no longer covers its account dot and the waiting mark.
+
 ## 0.2.0 (2026-12-24)
 
 First version prepared for public release.

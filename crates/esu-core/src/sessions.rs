@@ -3,7 +3,6 @@
 use crate::account::Profile;
 use crate::agent::{Event, Task, TaskState, parse, steps};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -85,15 +84,24 @@ pub fn short(s: &str) -> String {
     s.trim().lines().next().unwrap_or("").chars().take(120).collect()
 }
 
-/// Phiên đang mở ở bất kỳ cửa sổ nào (VS Code, terminal, IDE này) và đang bận: `true` là chờ người dùng.
+/// Phiên đang bận ở một cửa sổ nào đó.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Live {
+    pub session: String,
+    pub cwd: PathBuf,
+    /// Đang chờ người dùng, không phải đang làm.
+    pub waiting: bool,
+}
+
+/// Phiên đang mở ở bất kỳ cửa sổ nào (VS Code, terminal, IDE này) và đang bận.
 /// Chỉ đọc file trạng thái `<pid>.json`; file `.key` cạnh đó là bí mật của Claude Code.
-pub fn live(p: &Profile) -> HashMap<String, bool> {
+pub fn live(p: &Profile) -> Vec<Live> {
     std::fs::read_dir(p.config_dir.join("sessions")).into_iter().flatten().flatten().filter_map(|e| {
         let pid: i32 = e.file_name().to_str()?.strip_suffix(".json")?.parse().ok()?;
         let v: Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
         let status = v["status"].as_str().filter(|s| *s != "idle")?;
         // File còn sót lại khi tiến trình bị tắt ngang.
-        crate::process::alive(pid).then(|| Some((v["sessionId"].as_str()?.to_string(), status != "busy")))?
+        crate::process::alive(pid).then(|| Some(Live { session: v["sessionId"].as_str()?.into(), cwd: v["cwd"].as_str().unwrap_or("").into(), waiting: status != "busy" }))?
     }).collect()
 }
 
@@ -221,9 +229,9 @@ mod tests {
 
         std::fs::create_dir_all(c.join("sessions")).unwrap();
         let me = std::process::id();
-        for (f, s) in [(format!("{me}.json"), r#"{"sessionId":"s-1","status":"busy"}"#), ("999999.json".into(), r#"{"sessionId":"s-2","status":"busy"}"#), (format!("{me}.x.key"), "{}")] {
+        for (f, s) in [(format!("{me}.json"), r#"{"sessionId":"s-1","cwd":"/x","status":"busy"}"#), ("999999.json".into(), r#"{"sessionId":"s-2","status":"busy"}"#), (format!("{me}.x.key"), "{}")] {
             std::fs::write(c.join("sessions").join(f), s).unwrap();
         }
-        assert_eq!(live(&p), HashMap::from([("s-1".to_string(), false)]));
+        assert_eq!(live(&p), [Live { session: "s-1".into(), cwd: "/x".into(), waiting: false }]);
     }
 }
