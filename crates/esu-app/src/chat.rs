@@ -33,7 +33,7 @@ pub enum Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    Attach, Mention, Rewind, Fork, History, Bookmark, CopySession, SaveSession, NewTab, Clear, Model, Effort, Mode, Mcp, Agents, Memory, Extensions, Account, Terminal, Desktop,
+    Attach, Mention, Rewind, Fork, History, Bookmark, CopySession, SaveSession, NewTab, Clear, Model, Effort, Mode, Mcp, Agents, Memory, Shared, Extensions, Account, Terminal, Desktop,
 }
 
 /// Menu đang mở phía trên ô nhập.
@@ -202,12 +202,14 @@ impl Esu {
             return self.fork(stay, &rest, window, cx);
         }
         let files = std::mem::take(&mut c.attached);
+        let said = text.clone();
         if c.busy {
             c.queue.push((text, files));
         } else if !self.send(text, files.clone(), true, cx) {
             self.chat_mut().unwrap().attached = files;
             return;
         }
+        if !said.is_empty() && !said.starts_with('/') { self.remember(esu_core::recall::Kind::Sent, said, cx) }
         self.menu = None;
         self.chat_input.update(cx, |i, cx| i.set_value("", window, cx));
         cx.notify();
@@ -780,6 +782,7 @@ impl Esu {
             }
             _ => self.menu = None,
         }
+        self.hint_typed(cx);
         cx.notify();
     }
 
@@ -811,7 +814,7 @@ impl Esu {
             ]),
             (t("Model"), vec![(Act::Model, t("Đổi model…"), model), (Act::Effort, t("Mức suy nghĩ"), self.effort()), (Act::Mode, t("Chế độ quyền…"), mode.into())]),
             (t("Tuỳ chỉnh"), vec![
-                (Act::Mcp, t("MCP server…"), String::new()), (Act::Agents, t("Agent…"), String::new()), (Act::Memory, t("Ghi nhớ của dự án (CLAUDE.md)"), String::new()),
+                (Act::Mcp, t("MCP server…"), String::new()), (Act::Agents, t("Agent…"), String::new()), (Act::Memory, t("Ghi nhớ của dự án (CLAUDE.md)"), String::new()), (Act::Shared, t("Ngữ cảnh chung cho gợi ý (.esu/context.md)"), String::new()),
                 (Act::Extensions, "Extension", String::new()), (Act::Account, t("Đổi tài khoản…"), p.profile.as_ref().map(|a| a.name.clone()).unwrap_or_default()),
             ]),
             (t("Chuyển sang"), vec![(Act::Terminal, t("Tiếp tục trong terminal"), String::new()), (Act::Desktop, t("Tiếp tục trong Claude Desktop"), String::new())]),
@@ -958,6 +961,14 @@ impl Esu {
                 let Some(p) = self.cur() else { return };
                 let f = p.root.join("CLAUDE.md");
                 if f.exists() { self.open(&f, None, None, window, cx) } else { self.say(t("Dự án chưa có CLAUDE.md. Gõ /init để Claude tạo."), false, cx) }
+            }
+            Act::Shared => {
+                let Some(p) = self.cur() else { return };
+                let f = p.root.join(esu_core::recall::SHARED);
+                if f.exists() { return self.open(&f, None, None, window, cx) }
+                // Để người dùng đọc, sửa rồi tự gửi: file này cả nhóm dùng chung.
+                let ask = t("Đọc dự án rồi tạo `.esu/context.md`, dài không quá một trang, để gợi ý prompt cho cả nhóm. Gồm: mục tiêu của dự án, thuật ngữ hay dùng, quy ước phải giữ, và thế nào là làm xong một việc. Chỉ ghi điều thấy được trong dự án, không ghi khoá hay thông tin cá nhân. Xong thì hỏi tôi có muốn thêm dòng `@.esu/context.md` vào CLAUDE.md để ai dùng Claude Code ngoài Esu IDE cũng đọc được không.");
+                self.chat_input.update(cx, |i, cx| { i.set_value(ask, window, cx); i.focus(window, cx) });
             }
             Act::Extensions => self.run(Cmd::Extensions, window, cx),
             Act::Account => self.run(Cmd::Account, window, cx),

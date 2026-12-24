@@ -257,6 +257,8 @@ pub enum Msg {
     Term(u64, Vec<term::Event>),
     /// Lần chạy và sự kiện của nó.
     Agent(u64, agent::Event),
+    /// Tiến trình nhắc prompt.
+    Hint(u64, agent::Event),
     Lsp(lsp::Event),
     Dap(dap::Event),
     /// Câu hỏi từ MCP server qua `ide.sock`.
@@ -336,6 +338,7 @@ pub struct Esu {
     git_soon: Option<Task<()>>,
     /// Gửi kèm tên file đang mở và đoạn đang chọn cho Claude.
     pub include_file: bool,
+    pub hint: crate::hint::Hint,
     pub language: String,
     pub theme: String,
     /// Mở tài liệu là thấy mã nguồn, thay vì bản đọc.
@@ -525,6 +528,7 @@ impl Esu {
             branch_from: None,
             git_soon: None,
             include_file: true,
+            hint: crate::hint::Hint::new(saved.prompt_hints),
             language: saved.language,
             theme: saved.theme,
             source_first: saved.source_first,
@@ -740,7 +744,7 @@ impl Esu {
     /// `false` khi còn thứ chưa ghi được ra đĩa.
     pub fn persist(&mut self, cx: &mut Context<Self>) -> bool {
         let projects: Vec<_> = (0..self.projects.len()).map(|i| self.snapshot(i, cx)).collect();
-        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), source_first: self.source_first, links_here: self.links_here, cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
+        let s = AppState { projects, active: self.active, policy: self.policy, layout: self.layout, language: self.language.clone(), theme: self.theme.clone(), source_first: self.source_first, links_here: self.links_here, prompt_hints: self.hint.on, cve: self.cve, accounts: Some(self.profiles.clone()), no_update_check: self.updater.off };
         let kept = !(0..self.projects.len()).any(|i| self.loses(i, &s.projects[i]));
         if let Err(e) = self.store.save(&s) {
             self.say(tr!("Không lưu được trạng thái: {e}"), true, cx);
@@ -1837,6 +1841,7 @@ impl Esu {
                 let _ = back.send(self.on_ask(&v, window, cx));
                 return;
             }
+            Msg::Hint(run, e) => return self.on_hint(run, e, cx),
             m => m,
         };
         let Some(ix) = self.projects.iter().position(|p| p.id == id) else { return };
@@ -1884,7 +1889,7 @@ impl Esu {
                 self.on_agent(ix, at == back, e, window, cx);
                 if let Some(p) = self.by_id(id) { p.show_chat(back) }
             }
-            Msg::Ask(..) => {}
+            Msg::Ask(..) | Msg::Hint(..) => {}
             Msg::Lsp(lsp::Event::Diagnostics { path, items }) => {
                 if let Some(f) = p.find(&path) { f.served = true }
                 self.show_problems(ix, path, items, cx);
@@ -2024,9 +2029,10 @@ impl Esu {
         let own: Vec<_> = self.projects.iter().map(|p| (p.root.clone(), p.chats().filter(|c| c.agent.is_some()).filter_map(|c| c.session.clone()).collect())).collect();
         let accounts = self.profiles.clone();
         // Đo ở luồng nền: duyệt cây tiến trình tốn vài mili giây.
+        let here = self.cur().map(|p| p.id);
         let jobs: Vec<_> = self.projects.iter().map(|p| {
             let lsp: Vec<i32> = p.servers.values().map(|s| s.pid()).collect();
-            let agents: Vec<i32> = p.chats().filter_map(|c| Some(c.agent.as_ref()?.pid())).collect();
+            let agents: Vec<i32> = p.chats().filter_map(|c| Some(c.agent.as_ref()?.pid())).chain(self.hint.pid().filter(|_| here == Some(p.id))).collect();
             let other: Vec<i32> = p.terms.iter().map(|t| t.1.read(cx).term.pid()).chain(p.debug.iter().filter_map(|d| Some(d.session.as_ref()?.pid()))).collect();
             (p.id, [lsp, agents, other])
         }).collect();
@@ -2056,6 +2062,7 @@ impl Esu {
 
     fn reclaim(&mut self, cx: &mut Context<Self>) {
         // Mỗi tab Claude là một tiến trình riêng: tab nền để yên lâu thì dừng, câu sau tự nối lại phiên.
+        self.cool_hint(cx);
         let after = self.policy.cool_after;
         let gone: Vec<_> = self.projects.iter_mut().flat_map(|p| &mut p.others).filter(|c| !c.working() && c.last.is_none_or(|t| t.elapsed() >= after)).filter_map(|c| c.agent.take()).collect();
         if !gone.is_empty() {

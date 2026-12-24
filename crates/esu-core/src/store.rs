@@ -100,6 +100,8 @@ pub struct AppState {
     pub source_first: bool,
     /// Mở link web ngay trong app. `None` là chưa chọn.
     pub links_here: Option<bool>,
+    /// Nhắc phần tiếp theo khi gõ prompt. Tắt sẵn: chữ chưa gửi cũng tới Claude và tốn hạn mức.
+    pub prompt_hints: bool,
     pub cve: CveSettings,
     /// Tài khoản Claude người dùng đã tự kết nối. `None` là dữ liệu từ bản cũ.
     pub accounts: Option<Vec<Profile>>,

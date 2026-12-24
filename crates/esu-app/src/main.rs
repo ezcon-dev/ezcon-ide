@@ -12,6 +12,7 @@ mod ext;
 mod file_icon;
 mod file_menu;
 mod git_view;
+mod hint;
 mod i18n;
 mod inspect;
 mod link;
