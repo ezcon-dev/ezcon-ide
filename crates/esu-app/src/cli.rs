@@ -13,7 +13,8 @@ esu ext pack <thư mục>           tạo gói .esuext cạnh thư mục
 esu key new <file>               tạo khoá ký, in khoá công khai cho registry.json
 esu key public <file>            in khoá công khai của một khoá đã có
 esu sign ext <gói> --key <file>  in mục phát hành cho /v1/extensions/<id>
-esu sign engine <esu-sec> --key <file>  in nội dung /v1/engine/esu-sec/<máy>.json";
+esu sign engine <esu-sec> --key <file>  in nội dung /v1/engine/esu-sec/<máy>.json
+esu sign update <SHA256SUMS> --key <file>  ký checksum của bản phát hành IDE (scripts/release.sh gọi)";
 
 fn key(args: &[String]) -> Result<String> {
     let i = args.iter().position(|a| a == "--key").context("Thiếu --key <file>")?;
@@ -66,6 +67,12 @@ fn run(a: &[String]) -> Result<()> {
             let sig = sign::sign(&key(a)?, sign::EXTENSION, &[&m.id, &m.version, &sha])?;
             let name = Path::new(f).file_name().unwrap_or_default().to_string_lossy().into_owned();
             println!("{:#}", json!({"version": m.version, "api": m.api, "url": format!("/files/{name}"), "size": b.len(), "sha256": sha, "sig": sig, "yanked": false}));
+            Ok(())
+        }
+        (Some("sign"), Some("update"), Some(f)) => {
+            let sig = esu_ext::update::sign_sums(&std::fs::read(f)?, &key(a)?)?;
+            std::fs::write(format!("{f}.sig"), sig)?;
+            println!("Đã ký {f}");
             Ok(())
         }
         (Some("sign"), Some("engine"), Some(f)) => {

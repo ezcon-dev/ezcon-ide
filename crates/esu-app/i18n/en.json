@@ -879,5 +879,6 @@
  "Đang tải Esu IDE {v}": "Downloading Esu IDE {v}",
  "Đã có Esu IDE {v}": "Esu IDE {v} is available",
  "Đã tải xong Esu IDE {v}": "Esu IDE {v} is downloaded",
- "Để sau": "Later"
+ "Để sau": "Later",
+ "Khoá này không ứng với assets/update.pub": "This key does not match assets/update.pub"
 }

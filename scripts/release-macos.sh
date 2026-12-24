@@ -2,9 +2,10 @@
 # Bản phát hành cho macOS: chạy trên cả Apple Silicon và Intel, ký Developer ID, Apple công chứng, đóng DMG vào dist/.
 #   sh scripts/release-macos.sh          bản phát hành
 #   SIGN=- sh scripts/release-macos.sh   chạy thử: ký tạm nhưng vẫn bật hardened runtime, không gửi gì cho Apple
+# Muốn phát hành cả ba hệ điều hành thì chạy scripts/release.sh, script đó gọi script này.
 # Khoá nằm ngoài kho mã:
 #   ~/keystores/apple                    asc-api.env, AuthKey_<id>.p8, build-keychain.pass (đổi bằng APPLE_KEYS)
-#   KEYCHAIN=<đường dẫn>                 keychain chứa chứng chỉ; bỏ trống thì đọc dòng KEYCHAIN= trong asc-api.env
+#   KEYCHAIN=<đường dẫn>                 keychain chứa chứng chỉ; bỏ trống thì tự tìm trong ~/Library/Keychains
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -16,8 +17,17 @@ trap 'rm -rf "$work"' EXIT
 # Kiểm tra khoá trước khi biên dịch, để thiếu gì thì biết ngay.
 if [ "${SIGN:-}" != - ]; then
   keys=${APPLE_KEYS:-$HOME/keystores/apple}
-  export KEYCHAIN="${KEYCHAIN:-$(sed -n 's/^KEYCHAIN=//p' "$keys/asc-api.env" 2>/dev/null | head -1)}"
-  [ "$KEYCHAIN" ] || { echo "Cần KEYCHAIN=<đường dẫn keychain chứa chứng chỉ Developer ID>" >&2; exit 1; }
+  # Bỏ qua keychain đăng nhập: mật khẩu của nó là mật khẩu máy, không phải build-keychain.pass.
+  if [ -z "${KEYCHAIN:-}" ]; then
+    for f in "$HOME"/Library/Keychains/*.keychain-db; do
+      case "$f" in */login.keychain-db) continue ;; esac
+      security find-identity -v -p codesigning "$f" 2>/dev/null | grep -q '"Developer ID Application: ' || continue
+      KEYCHAIN=$f
+      break
+    done
+  fi
+  [ "${KEYCHAIN:-}" ] || { echo "Không thấy keychain nào có chứng chỉ Developer ID Application, hãy chỉ ra bằng KEYCHAIN=<đường dẫn>" >&2; exit 1; }
+  export KEYCHAIN
   for f in "$keys/asc-api.env" "$keys/build-keychain.pass" "$KEYCHAIN"; do
     [ -f "$f" ] || { echo "Thiếu $f" >&2; exit 1; }
   done
@@ -65,7 +75,6 @@ if [ "$SIGN" != - ]; then
   notarize "$dmg"
   xcrun stapler staple "$dmg"
   spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
-  (cd dist && shasum -a 256 Esu-IDE-"$version"-* > SHA256SUMS)
 else
   echo "BẢN CHẠY THỬ: chưa ký Developer ID, đừng đưa cho người khác." >&2
 fi
