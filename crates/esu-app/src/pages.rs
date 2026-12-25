@@ -14,20 +14,20 @@ use std::time::Duration;
 
 type Cx<'a> = Context<'a, Esu>;
 
-fn title(s: &'static str) -> Div {
+pub fn title(s: &'static str) -> Div {
     div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(s)
 }
 
-fn part(s: &'static str) -> Div {
+pub fn part(s: &'static str) -> Div {
     div().pt(px(22.)).pb(px(6.)).font_weight(FontWeight::SEMIBOLD).child(s)
 }
 
-fn setting(label: &'static str, hint: impl Into<SharedString>) -> Div {
+pub fn setting(label: &'static str, hint: impl Into<SharedString>) -> Div {
     div().flex().items_center().gap(px(12.)).py(px(12.)).border_b_1().border_color(c(LINE)).max_w(px(760.))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(label).child(div().text_size(px(12.)).text_color(c(MUT)).child(hint.into())))
 }
 
-fn toggle(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+pub fn toggle(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div().id(id).role(Role::Switch).aria_label(label.into()).w(px(34.)).h(px(18.)).flex_none().rounded_full().p(px(2.)).flex().cursor_pointer().bg(c(if on { GRN } else { 0x474d55 })).when(on, |d| d.justify_end())
         .child(div().size(px(14.)).rounded_full().bg(c(BG)))
 }

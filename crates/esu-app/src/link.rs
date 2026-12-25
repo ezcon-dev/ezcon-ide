@@ -50,10 +50,15 @@ pub fn status() -> desktop::Link {
 }
 
 impl Esu {
-    pub fn on_ask(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    /// Dự án mà câu hỏi nói tới.
+    pub fn asked(&self, v: &Value) -> Option<usize> {
         let root = Path::new(v["root"].as_str().unwrap_or(""));
-        let same = |a: &Path| a == root || os::canonical(root).is_ok_and(|r| r == a);
-        let Some(ix) = self.projects.iter().position(|p| same(&p.root)) else { return json!({"error": "Dự án này chưa mở trong Esu IDE"}) };
+        let real = os::canonical(root).ok();
+        self.projects.iter().position(|p| p.root == root || real.as_ref() == Some(&p.root))
+    }
+
+    pub fn on_ask(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let Some(ix) = self.asked(v) else { return json!({"error": "Dự án này chưa mở trong Esu IDE"}) };
         match v["op"].as_str() {
             Some("state") => {
                 let p = &self.projects[ix];

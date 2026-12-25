@@ -80,6 +80,8 @@ pub enum Page {
     Processes,
     Settings,
     Extensions,
+    /// MCP server và trình duyệt cho Claude.
+    Mcp,
     /// Trang Markdown do extension tạo: tiêu đề và nội dung.
     Report(SharedString, SharedString),
 }
@@ -339,6 +341,10 @@ pub struct Project {
     pub outside: Option<bool>,
     /// Có thay đổi từ lúc người dùng rời dự án, và dấu vân tay để nhận ra.
     pub news: bool,
+    /// Người dùng đã bấm Dừng ở tab web Claude đang dùng; hết khi họ nhắn tiếp.
+    pub web_halt: bool,
+    /// MCP server theo lần hỏi Claude Code gần nhất.
+    pub servers_seen: Option<Vec<crate::servers::Server>>,
     pub print: Option<u64>,
     pub saved: ProjectState,
 }
@@ -389,6 +395,8 @@ impl Project {
             ram: [0; 3],
             outside: None,
             news: false,
+            web_halt: false,
+            servers_seen: None,
             print: None,
             saved,
         }
@@ -444,6 +452,11 @@ impl Project {
             Tab::File(f) if f.path == path => Some(&mut **f),
             _ => None,
         })
+    }
+
+    /// Tab đang xem là trang này.
+    pub fn on_page(&self, page: &Page) -> bool {
+        matches!(self.tabs.get(self.tab), Some(Tab::Page(x)) if x == page)
     }
 
     pub fn repo_root(&self) -> PathBuf {

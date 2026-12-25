@@ -17,6 +17,7 @@ Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron: trình so
 - **Đọc được tài liệu, không chỉ sửa.** Markdown, LaTeX, PDF, Word, PowerPoint, bảng tính, CSV, sổ Jupyter, EPUB… mở ra thành trang đọc. Bấm một cái để về mã nguồn, hoặc xem cả hai cạnh nhau.
 - **Xem trang web trong tab.** Bấm link trong tài liệu hoặc trong câu trả lời của Claude là trang mở ngay trong cửa sổ, tiện khi chạy thử ở `localhost`. Trên macOS bật sẵn; trên Windows còn mới, bật trong Cài đặt; trên Linux link mở ở trình duyệt của bạn.
 - **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, nhắc phần tiếp theo khi gõ prompt (tuỳ chọn), sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
+- **Trình duyệt cho Claude dùng.** Nhờ Claude chạy thử web của bạn: nó mở một tab cạnh mã nguồn, bấm, gõ, thử bề ngang điện thoại và đọc lỗi console. Trang ngoài máy bạn thì phải được bạn cho phép. Trang MCP giúp thêm và đăng nhập các công cụ khác. Trình duyệt này có trên macOS và Windows.
 - **Simulator iOS và Android trong tab.** Chạy app ngay cạnh mã nguồn. Claude cũng thao tác được: nhờ nó đi qua các luồng chính, nó báo lại chỗ nào chạy, chỗ nào hỏng. Thiếu phần nào thì tải ngay trong tab, dùng xong thì dọn được. iOS cần macOS và Xcode.
 - **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho. Mỗi dự án một tài khoản GitHub, qua GitHub CLI.
 - **Terminal, task và debug** qua Debug Adapter Protocol.
@@ -71,9 +72,9 @@ Không thu thập số liệu, không cần tài khoản Esu IDE. App kết nố
 | Marketplace extension | Chỉ những nơi bạn tự thêm | Bỏ marketplace |
 | dl.google.com | Khi mở tab Simulator mà máy chưa có emulator Android, để hiện dung lượng và giấy phép; chỉ tải khi bạn đồng ý | Không mở tab |
 | Apple, qua Xcode | Khi bạn bấm nút tải simulator iOS | Không bấm |
-| Trang web | Chỉ những trang bạn mở. Tab còn mở sẽ tải lại khi bạn quay lại tab đó. Trang không mở được file trên máy, không dùng được camera, không tải file về | Cài đặt, để mở link bằng trình duyệt |
+| Trang web | Chỉ những trang bạn mở, hoặc bạn cho Claude mở. Tab còn mở sẽ tải lại khi bạn quay lại tab đó. Trang không mở được file trên máy, không dùng được camera, không tải file về | Cài đặt, để mở link bằng trình duyệt |
 
-Claude Code, language server, Git, GitHub CLI và extension tự mở kết nối của chúng.
+Claude Code, language server, Git, GitHub CLI, MCP server và extension tự mở kết nối của chúng.
 
 ## Đóng góp
 

@@ -62,7 +62,7 @@ pub fn set(cx: &mut App) {
             item(Cmd::ScanCves), item(Cmd::ScanCode), item(Cmd::ScanSecrets), item(Cmd::ScanMalware), item(Cmd::ScanPull),
         ]),
         menu("Claude", vec![
-            item(Cmd::NewChat), item(Cmd::History), item(Cmd::StopClaude), line(), item(Cmd::ClaudeMode), item(Cmd::AgentGraph), line(),
+            item(Cmd::NewChat), item(Cmd::History), item(Cmd::StopClaude), line(), item(Cmd::ClaudeMode), item(Cmd::Mcp), item(Cmd::AgentGraph), line(),
             item(Cmd::OpenInClaude), item(Cmd::OpenInDesktop), line(), item(Cmd::Account), item(Cmd::NewAccount),
         ]),
         menu("Terminal", vec![item(Cmd::NewTerminal), item(Cmd::CloseTerminal), line(), item(Cmd::RunTask)]),

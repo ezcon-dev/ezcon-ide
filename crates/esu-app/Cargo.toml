@@ -20,7 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 async-channel = "2"
 # Cùng phiên bản với GPUI, để đưa trang PDF đã dựng cho nó vẽ.
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+base64 = "0.22"
 log = "0.4"
 lsp-types = { version = "0.97", features = ["proposed"] }
 # runtime_shaders: không cần cài Metal Toolchain của Xcode để biên dịch.
@@ -43,6 +44,18 @@ winresource = { version = "0.1.34", default-features = false }
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 gpui-webview = "1.1"
 wry = "0.57"
+
+# Chụp trang web cho Claude. Cùng phiên bản với wry.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSImage", "NSImageRep"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSValue"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 # Trên macOS, Finder tự chuyển vào Thùng rác.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

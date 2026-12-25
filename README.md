@@ -17,6 +17,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron: the editor and ever
 - **Documents you can read, not just edit.** Markdown, LaTeX, PDF, Word, PowerPoint, spreadsheets, CSV, Jupyter notebooks, EPUB and more open as a document. Switch to the source, or see both side by side, with one click.
 - **Web pages in a tab.** Click a link in a document or in Claude's answer and the page opens inside the window, handy for a site running on `localhost`. On macOS this is on; on Windows it is new and can be turned on in Settings; on Linux links open in your browser.
 - **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, optional AI suggestions while you write a prompt, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
+- **A browser Claude can use.** Ask Claude to try your web app: it opens a tab next to your code, clicks and types, checks phone widths and reads console errors. Sites outside your computer need your permission first. A page for MCP servers lets you add and sign in to other tools. macOS and Windows for the browser.
 - **iOS and Android simulators in a tab.** Run your app next to its code. Claude can operate it too: ask it to go through the main flows and it reports what works and what breaks. Missing parts can be downloaded from the tab and removed when you are done. iOS needs macOS and Xcode.
 - **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories. One GitHub account per project, through GitHub CLI.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
@@ -71,9 +72,9 @@ There is no telemetry and no Esu IDE account. The app contacts these services:
 | Extension marketplaces | Only those you add yourself | Remove the marketplace |
 | dl.google.com | When you open the Simulator tab without an Android emulator, to show the download size and license; the download starts only when you accept | Do not open the tab |
 | Apple, through Xcode | When you press the button that downloads the iOS simulator | Do not press it |
-| Websites | Only those you open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
+| Websites | Only those you open, or that you allow Claude to open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
 
-Claude Code, language servers, Git, GitHub CLI and extensions make their own connections.
+Claude Code, language servers, Git, GitHub CLI, MCP servers and extensions make their own connections.
 
 ## Project layout
 

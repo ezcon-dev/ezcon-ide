@@ -22,12 +22,15 @@ mod pages;
 mod language;
 mod project;
 mod reader;
+mod servers;
 mod sim;
 mod term_view;
 mod ui;
 mod update;
 mod view;
 mod web;
+#[cfg(any(target_os = "macos", windows))]
+mod web_shot;
 
 use app::{COMMANDS, Cmd, Do, Esu, Switch};
 use menus::*;

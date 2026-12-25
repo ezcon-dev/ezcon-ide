@@ -96,7 +96,7 @@ pub enum Cmd {
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
     CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, ScanMalware, ScanPull, NewChat, StopClaude, Account, Branch, Github, GithubLogin, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
-    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside, Browse,
+    OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Mcp, Language, Theme, History, ClaudeMode, Read, ReadBeside, Browse,
 }
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -108,7 +108,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 77] = [
+pub const COMMANDS: [(Cmd, &str, &str); 78] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -163,6 +163,7 @@ pub const COMMANDS: [(Cmd, &str, &str); 77] = [
     (Cmd::OpenInDesktop, "Claude: Tiếp tục phiên này trong Claude Desktop", ""),
     (Cmd::History, "Claude: Lịch sử phiên", ""),
     (Cmd::ClaudeMode, "Claude: Đổi chế độ quyền", ""),
+    (Cmd::Mcp, "Claude: MCP server và trình duyệt", ""),
     (Cmd::Extensions, "Xem: Extension", "cmd-shift-x"),
     (Cmd::InstallExt, "Extension: Cài từ file .esuext", ""),
     (Cmd::AddMarket, "Extension: Thêm marketplace", ""),
@@ -220,7 +221,6 @@ pub enum Pick {
     ClaudeMode(&'static str),
     Insert(String),
     Send(String),
-    Mcp(String, String),
     Ext(String, String),
     Language(String),
     Theme(String),
@@ -363,6 +363,7 @@ pub struct Esu {
     pub ext: Extensions,
     pub market: Market,
     pub ext_input: Entity<InputState>,
+    pub server_form: crate::servers::Form,
     pub desktop: Link,
     next: u64,
     _keep: Vec<Subscription>,
@@ -553,6 +554,7 @@ impl Esu {
             ext,
             market: Market::default(),
             ext_input,
+            server_form: crate::servers::Form::new(window, cx),
             desktop: Link::Off,
             next: 1,
             _keep: keep,
@@ -921,7 +923,7 @@ impl Esu {
         cx.notify();
     }
 
-    fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let (esu, data) = (cx.weak_entity(), self.store.dir().join("web"));
         let tab = Tab::Web(cx.new(|cx| Web::new(esu, url, data, window, cx)));
         if let Some(p) = self.cur_mut() { p.tabs.push(tab); p.tab = p.tabs.len() - 1 }
@@ -1324,6 +1326,7 @@ impl Esu {
                 self.check_sign_in(cx);
             }
             Page::Extensions => self.search_market(window, cx),
+            Page::Mcp => self.ask_servers(cx),
             Page::Security => self.new_cves = 0,
             _ => {}
         }
@@ -1907,6 +1910,10 @@ impl Esu {
     fn on(&mut self, id: u64, m: Msg, window: &mut Window, cx: &mut Context<Self>) {
         let m = match m {
             Msg::Ask(v, back) => {
+                if v["op"] == "web" {
+                    match self.asked(&v) { Some(ix) => self.on_web(ix, &v, back, window, cx), None => { let _ = back.send(json!({"error": "Dự án này chưa mở trong Esu IDE"})); } }
+                    return;
+                }
                 let _ = back.send(self.on_ask(&v, window, cx));
                 return;
             }
@@ -2276,7 +2283,6 @@ impl Esu {
                 Some(Pick::ClaudeMode(m)) => self.set_mode(m, cx),
                 Some(Pick::Insert(x)) => self.insert_chat(&x, window, cx),
                 Some(Pick::Send(x)) => drop(self.ask(x, cx)),
-                Some(Pick::Mcp(n, s)) => self.mcp(n, &s, window, cx),
                 Some(Pick::Ext(e, c)) => self.run_ext(&e, &c, window, cx),
                 Some(Pick::Language(l)) => {
                     self.language = l;
@@ -2539,6 +2545,7 @@ impl Esu {
             Cmd::ClaudeMode => self.act(crate::chat::Act::Mode, window, cx),
             Cmd::OpenInDesktop => self.open_in_desktop(window, cx),
             Cmd::Extensions => self.page(Page::Extensions, window, cx),
+            Cmd::Mcp => self.page(Page::Mcp, window, cx),
             Cmd::InstallExt => self.install_file(window, cx),
             Cmd::AddMarket => self.pick(Mode::Market, "https://…", vec![], window, cx),
             Cmd::Language => {

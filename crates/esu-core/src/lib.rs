@@ -1,6 +1,7 @@
 //! Lõi Esu IDE, không phụ thuộc giao diện để test được độc lập.
 pub mod account;
 pub mod agent;
+pub mod browser;
 pub mod codescan;
 pub mod complete;
 pub mod dap;
@@ -24,6 +25,7 @@ pub mod recall;
 pub mod rpc;
 pub mod search;
 pub mod security;
+pub mod servers;
 pub mod sessions;
 pub mod store;
 pub mod symbols;

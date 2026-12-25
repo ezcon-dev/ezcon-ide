@@ -156,11 +156,17 @@ impl Esu {
         let set = &p.saved.claude;
         let env = esu_core::github::env(&p.root, &state);
         // Cho Claude thấy file đang mở và lỗi trong IDE, như trong VS Code.
-        let ide = std::env::current_exe().ok().map(|e| json!({"mcpServers":{"esu-ide":{"command":e,"args":["mcp","--project",p.root]}}}).to_string());
+        let ide = std::env::current_exe().ok().map(|e| {
+            let mut args = vec![json!("mcp"), json!("--project"), json!(p.root)];
+            if set.no_browser { args.push(json!("--no-browser")) }
+            json!({"mcpServers":{"esu-ide":{"command":e,"args":args}}}).to_string()
+        });
         let mut extra = vec![];
         if let Some(c) = &ide {
-            extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan,mcp__esu-ide__simulator_open,mcp__esu-ide__simulator_app,mcp__esu-ide__simulator_screen,mcp__esu-ide__simulator_act,mcp__esu-ide__simulator_log,mcp__esu-ide__simulator_report"]);
+            extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan,mcp__esu-ide__simulator_open,mcp__esu-ide__simulator_app,mcp__esu-ide__simulator_screen,mcp__esu-ide__simulator_act,mcp__esu-ide__simulator_log,mcp__esu-ide__simulator_report,\
+                mcp__esu-ide__browser_open,mcp__esu-ide__browser_read,mcp__esu-ide__browser_act,mcp__esu-ide__browser_log"]);
         }
+        if set.chrome { extra.push("--chrome") }
         let o = agent::Options {
             binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref().or(p.chat.fork.as_ref().map(|f| f.session.as_str())), model: set.model.as_deref(), effort: set.effort.as_deref(),
             mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), fork: p.chat.session.is_none(), extra: &extra, env,
@@ -212,6 +218,7 @@ impl Esu {
             return;
         }
         if !said.is_empty() && !said.starts_with('/') { self.remember(esu_core::recall::Kind::Sent, said, cx) }
+        if let Some(p) = self.cur_mut() { p.web_halt = false }
         self.menu = None;
         self.chat_input.update(cx, |i, cx| i.set_value("", window, cx));
         cx.notify();
@@ -947,7 +954,7 @@ impl Esu {
                 let all = MODES.iter().map(|(v, n, d)| (t(n).into(), t(d).into(), Pick::ClaudeMode(v))).collect();
                 self.pick(Mode::Pick, t("Chế độ quyền"), all, window, cx);
             }
-            Act::Mcp => self.control("mcp", json!({"subtype":"mcp_status"}), cx),
+            Act::Mcp => self.page(Page::Mcp, window, cx),
             Act::Agents => {
                 if !self.wake_agent(cx) { return }
                 let all: Vec<_> = self.cur().and_then(|p| p.chat.info.as_ref()).and_then(|i| i["agents"].as_array()).into_iter().flatten().filter_map(|a| {
@@ -1147,38 +1154,6 @@ impl Esu {
         self.pick(Mode::Pick, &tr!("Ngữ cảnh: {} trên {} token", k(&v["totalTokens"]), k(&v["maxTokens"])), all, window, cx);
     }
 
-    fn show_mcp(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let mut all: Vec<(SharedString, SharedString, Pick)> = vec![];
-        for s in v["mcpServers"].as_array().into_iter().flatten() {
-            let (name, status) = (s["name"].as_str().unwrap_or("").to_string(), s["status"].as_str().unwrap_or(""));
-            let label = match status {
-                "connected" => tr!("đã nối, {} công cụ", s["tools"].as_array().map_or(0, Vec::len)),
-                "failed" => t("lỗi, chọn để nối lại").into(),
-                "needs-auth" => t("cần đăng nhập, mở trong terminal").into(),
-                "disabled" => t("đang tắt, chọn để bật").into(),
-                _ => t("đang nối…").into(),
-            };
-            let label = if status == "connected" { format!("{label}{}", t(", chọn để tắt")) } else { label };
-            all.push((name.clone().into(), label.into(), Pick::Mcp(name, status.into())));
-        }
-        if all.is_empty() {
-            return self.say(if v["connectorsPending"] == true { t("MCP server đang nối, hãy thử lại sau giây lát") } else { t("Chưa có MCP server nào") }, false, cx);
-        }
-        self.pick(Mode::Pick, "MCP server", all, window, cx);
-    }
-
-    pub fn mcp(&mut self, name: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match status {
-            "needs-auth" => {
-                let Some(a) = self.cur().and_then(|p| p.profile.clone()) else { return };
-                let c = self.claude_line(&a, "/mcp");
-                self.terminal(Some(&c), "claude mcp", window, cx);
-            }
-            "failed" => self.control("mcp-set", json!({"subtype":"mcp_reconnect","serverName":name}), cx),
-            _ => self.control("mcp-set", json!({"subtype":"mcp_toggle","serverName":name,"enabled": status == "disabled"}), cx),
-        }
-    }
-
     // ---- Sự kiện ----
 
     /// Sự kiện của `projects[ix].chat`. `front`: tab đó đang hiện, không phải tab nền.
@@ -1308,8 +1283,8 @@ impl Esu {
             }
             (("context", _), Ok(v)) => c.context = Some(json!({"totalTokens": v["totalTokens"], "maxTokens": v["maxTokens"], "percentage": v["percentage"], "categories": v["categories"]})),
             (("mode", m), Ok(_)) => c.mode = m.into(),
-            (("mcp", _), Ok(v)) if shown => self.show_mcp(&v, window, cx),
-            (("mcp-set", _), Ok(_)) => self.say(t("Đã đổi MCP server"), false, cx),
+            (("mcp", _), Ok(v)) => self.on_servers(ix, &v, cx),
+            (("mcp-set", _), Ok(_)) => self.ask_servers(cx),
             (("title", _), r) => if let Some(x) = r.ok().and_then(|v| Some(v["title"].as_str()?.trim().to_string())).filter(|x| !x.is_empty()) { c.title = x },
             (("dry", uuid), r) if shown => self.confirm_rewind(id, uuid.into(), r, window, cx),
             (("both" | "code", _), Ok(v)) if v["canRewind"] == false => self.say(tr!("Không khôi phục được file: {}", v["error"].as_str().unwrap_or("")), true, cx),

@@ -65,6 +65,12 @@ pub struct ClaudeOptions {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    /// Không cho Claude dùng trình duyệt trong app.
+    pub no_browser: bool,
+    /// Cho Claude dùng Chrome của người dùng, qua tiện ích Claude in Chrome.
+    pub chrome: bool,
+    /// Trang ngoài máy này mà người dùng luôn cho Claude dùng.
+    pub sites: Vec<String>,
 }
 
 fn asleep() -> State {
