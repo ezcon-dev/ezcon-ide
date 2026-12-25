@@ -110,7 +110,7 @@ pub struct Terminal {
 
 impl Terminal {
     /// `command`: chạy trong shell đăng nhập rồi giữ shell lại để xem kết quả.
-    pub fn start(cwd: &Path, command: Option<&str>, cols: u16, rows: u16, tx: Sender<Event>) -> Result<Self> {
+    pub fn start(cwd: &Path, command: Option<&str>, vars: Vec<(String, String)>, cols: u16, rows: u16, tx: Sender<Event>) -> Result<Self> {
         let size = Size { cols: cols.max(2).into(), rows: rows.max(1).into() };
         let shell = crate::os::shell();
         let args: Vec<String> = match command {
@@ -124,6 +124,7 @@ impl Terminal {
             ("COLORTERM".into(), "truecolor".into()),
             ("TERM_PROGRAM".into(), "EsuIDE".into()),
         ]);
+        env.extend(vars);
         if std::env::var("LANG").is_err() {
             // App mở từ Finder không có LANG, khi đó chữ tiếng Việt vỡ trong shell.
             env.insert("LANG".into(), "en_US.UTF-8".into());
@@ -360,7 +361,7 @@ mod tests {
     #[test]
     fn runs_a_command_with_colour_and_vietnamese() {
         let (tx, _rx) = channel();
-        let mut t = Terminal::start(Path::new("/"), Some(r"printf 'xin \033[31mchào\033[0m %s\n' $((40+2)); pwd"), 80, 10, tx).unwrap();
+        let mut t = Terminal::start(Path::new("/"), Some(r"printf 'xin \033[31mchào\033[0m %s\n' $((40+2)); pwd"), vec![], 80, 10, tx).unwrap();
         let s = until(&t, "lệnh", |s| text(s).contains("xin chào 42"));
         let red = s.rows.iter().flatten().find(|r| r.text == "chào").unwrap();
         assert_eq!((red.fg, red.cells), (Some(Rgb::Ansi(1)), 4));
@@ -373,7 +374,7 @@ mod tests {
     #[test]
     fn closing_kills_children() {
         let (tx, _rx) = channel();
-        let t = Terminal::start(Path::new("/"), Some("sleep 300"), 80, 10, tx).unwrap();
+        let t = Terminal::start(Path::new("/"), Some("sleep 300"), vec![], 80, 10, tx).unwrap();
         let end = Instant::now() + Duration::from_secs(15);
         while !t.busy() {
             assert!(Instant::now() < end);

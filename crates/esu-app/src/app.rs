@@ -94,7 +94,7 @@ pub fn remember_executable() {
 pub enum Cmd {
     Simulator, QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
-    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, ScanMalware, ScanPull, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
+    CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, ScanMalware, ScanPull, NewChat, StopClaude, Account, Branch, Github, GithubLogin, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
     OpenInDesktop, NewAccount, AccountFolder, FindAccounts, Extensions, InstallExt, AddMarket, Language, Theme, History, ClaudeMode, Read, ReadBeside, Browse,
 }
@@ -108,7 +108,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 75] = [
+pub const COMMANDS: [(Cmd, &str, &str); 77] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -172,6 +172,8 @@ pub const COMMANDS: [(Cmd, &str, &str); 75] = [
     (Cmd::Licenses, "Trợ giúp: Phần mềm đi kèm", ""),
     (Cmd::Theme, "Cài đặt: Đổi bộ màu", ""),
     (Cmd::Branch, "Git: Chuyển nhánh", ""),
+    (Cmd::Github, "Git: Chọn tài khoản GitHub cho dự án", ""),
+    (Cmd::GithubLogin, "Git: Đăng nhập tài khoản GitHub", ""),
     (Cmd::NewBranch, "Git: Tạo nhánh mới", ""),
     (Cmd::Graph, "Git: Xem graph", ""),
     (Cmd::AgentGraph, "Claude: Xem sơ đồ agent", ""),
@@ -207,6 +209,8 @@ pub enum Pick {
     File(PathBuf),
     Command(Cmd),
     Account(Option<Profile>),
+    /// Dự án và tài khoản GitHub; không có là theo mặc định của máy.
+    Github(u64, Option<String>),
     Connect(Profile),
     Task(tasks::Task),
     Branch(String, git::RefKind),
@@ -286,6 +290,7 @@ pub struct Esu {
     /// Tài khoản đã kết nối.
     pub profiles: Vec<Profile>,
     pub sign_ins: std::collections::HashMap<PathBuf, account::SignIn>,
+    pub hub: crate::github::Hub,
     pub claude: Option<PathBuf>,
     /// Lần đổi tên gần nhất, để hoàn tác được trên mọi file.
     pub renamed: Option<crate::inspect::Renamed>,
@@ -497,6 +502,7 @@ impl Esu {
         let mut this = Self {
             profiles: saved.connected(),
             sign_ins: Default::default(),
+            hub: Default::default(),
             claude: esu_core::rpc::which("claude"),
             store,
             policy: saved.policy,
@@ -1367,8 +1373,20 @@ impl Esu {
     /// Tìm lại mọi kho trong dự án. Nhiều kho thì tốn hơn, nên thưa hơn `refresh_git`.
     pub fn scan_repos(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.cur() else { return };
-        let root = p.root.clone();
-        self.background(p.id, cx, move || git::scan(&root), |this, ix, all, cx| {
+        let (root, state) = (p.root.clone(), self.store.dir().to_path_buf());
+        let work = move || {
+            let all = git::scan(&root);
+            // Kho mới tạo hoặc mới tải về cũng nhận tài khoản GitHub của dự án.
+            let dirs: Vec<_> = all.iter().map(|r| r.dir.clone()).collect();
+            let hub = esu_core::github::sync(&root, &dirs, &state).map_err(|e| format!("{e:#}"));
+            (all, hub)
+        };
+        self.background(p.id, cx, work, |this, ix, (all, hub), cx| {
+            if !all.is_empty() { this.first_github(cx) }
+            if this.projects[ix].github != hub {
+                if let Err(e) = &hub { this.say(e.clone(), true, cx) }
+                this.projects[ix].github = hub;
+            }
             if this.projects[ix].repos != all {
                 let p = &mut this.projects[ix];
                 let (old, n) = (p.repo.clone(), p.repos.len());
@@ -1568,10 +1586,15 @@ impl Esu {
     }
 
     pub fn terminal_in(&mut self, dir: &Path, command: Option<&str>, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let vars = self.cur().map(|p| esu_core::github::env(&p.root, self.store.dir())).unwrap_or_default();
+        self.open_terminal(dir, command, title, vars, window, cx);
+    }
+
+    pub fn open_terminal(&mut self, dir: &Path, command: Option<&str>, title: &str, vars: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let term = self.id();
         let tx = self.tx.clone();
         let Some(p) = self.cur_mut() else { return };
-        match Terminal::start(dir, command, 100, 12, bridge_term(tx, p.id, term)) {
+        match Terminal::start(dir, command, vars, 100, 12, bridge_term(tx, p.id, term)) {
             Ok(t) => {
                 let v = cx.new(|cx| TermView::new(t, title.into(), cx));
                 window.focus(&v.focus_handle(cx), cx);
@@ -2160,7 +2183,7 @@ impl Esu {
         }
     }
 
-    fn filter(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn filter(&mut self, cx: &mut Context<Self>) {
         let q = self.palette_input.read(cx).value();
         let symbols = self.cur().map(|p| p.symbols.clone());
         let Some(p) = &mut self.palette else { return };
@@ -2243,6 +2266,7 @@ impl Esu {
                 Some(Pick::File(f)) => self.open(&f, None, None, window, cx),
                 Some(Pick::Location(f, l, c)) => self.open(&f, Some((l, c)), None, window, cx),
                 Some(Pick::Account(a)) => self.set_profile(a, window, cx),
+                Some(Pick::Github(id, a)) => self.use_github(id, a, cx),
                 Some(Pick::Connect(p)) => self.connect_account(p, cx),
                 Some(Pick::Task(t)) => self.terminal(Some(&t.command), &t.label, window, cx),
                 Some(Pick::Branch(b, k)) => self.git(cx, move |r| git::switch(r, &b, k)),
@@ -2548,6 +2572,8 @@ impl Esu {
                 let c = self.claude_line(&a, &format!("--resume {}", tasks::quote(&s)));
                 self.terminal(Some(&c), "claude", window, cx);
             }
+            Cmd::Github => { if let Some(id) = self.cur().map(|p| p.id) { self.pick_github(id, window, cx) } }
+            Cmd::GithubLogin => self.github_login(window, cx),
             Cmd::Branch => {
                 let refs = self.cur().and_then(|p| git::refs(&p.repo_root()).ok()).unwrap_or_default();
                 let mut all: Vec<_> = refs.into_iter().filter(|r| r.kind != git::RefKind::Tag && !r.head)

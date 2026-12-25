@@ -158,7 +158,7 @@ impl Esu {
             if let Err(e) = std::fs::write(&file, hint::SYSTEM) { return self.rest_hint(e.to_string(), cx) }
             let file = file.to_string_lossy();
             let extra = ["--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--system-prompt-file", &file];
-            let o = agent::Options { binary: &binary, root: &root, profile: &profile, resume: None, model: Some("haiku"), effort: Some("low"), mode: None, rewind_to: None, fork: false, extra: &extra };
+            let o = agent::Options { binary: &binary, root: &root, profile: &profile, resume: None, model: Some("haiku"), effort: Some("low"), mode: None, rewind_to: None, fork: false, extra: &extra, env: vec![] };
             match agent::Agent::start(o, bridge(tx, 0, move |e| Msg::Hint(run, e))) {
                 Ok(a) => self.hint.agent = Some((a, run, profile)),
                 Err(e) => return self.rest_hint(format!("{e:#}"), cx),

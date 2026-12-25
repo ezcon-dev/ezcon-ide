@@ -18,7 +18,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron: the editor and ever
 - **Web pages in a tab.** Click a link in a document or in Claude's answer and the page opens inside the window, handy for a site running on `localhost`. On macOS this is on; on Windows it is new and can be turned on in Settings; on Linux links open in your browser.
 - **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, optional AI suggestions while you write a prompt, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
 - **iOS and Android simulators in a tab.** Run your app next to its code. Claude can operate it too: ask it to go through the main flows and it reports what works and what breaks. Missing parts can be downloaded from the tab and removed when you are done. iOS needs macOS and Xcode.
-- **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories.
+- **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories. One GitHub account per project, through GitHub CLI.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
 - **Security checks.** Known vulnerabilities in your dependencies (matched on your machine), OWASP Top 10 code scanning with Semgrep, leaked-secret search with Gitleaks, and malware search in the project, a commit, a branch or a pull request with YARA-X.
 - **Extensions** as sandboxed WebAssembly that must ask for each permission. VS Code extensions do not run here.
@@ -73,7 +73,7 @@ There is no telemetry and no Esu IDE account. The app contacts these services:
 | Apple, through Xcode | When you press the button that downloads the iOS simulator | Do not press it |
 | Websites | Only those you open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
 
-Claude Code, language servers, Git and extensions make their own connections.
+Claude Code, language servers, Git, GitHub CLI and extensions make their own connections.
 
 ## Project layout
 

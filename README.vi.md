@@ -18,7 +18,7 @@ Viết bằng Rust trên [GPUI](https://www.gpui.rs). Không Electron: trình so
 - **Xem trang web trong tab.** Bấm link trong tài liệu hoặc trong câu trả lời của Claude là trang mở ngay trong cửa sổ, tiện khi chạy thử ở `localhost`. Trên macOS bật sẵn; trên Windows còn mới, bật trong Cài đặt; trên Linux link mở ở trình duyệt của bạn.
 - **Claude Code, mỗi dự án một tài khoản.** Nhiều phiên theo tab, `/fork` và `/branch` để chép hội thoại sang tab riêng, xin quyền, duyệt kế hoạch, lịch sử phiên, nhắc phần tiếp theo khi gõ prompt (tuỳ chọn), sơ đồ các agent mà Claude tạo ra. Esu IDE chạy bản Claude Code bạn đã cài, không đọc hay lưu token.
 - **Simulator iOS và Android trong tab.** Chạy app ngay cạnh mã nguồn. Claude cũng thao tác được: nhờ nó đi qua các luồng chính, nó báo lại chỗ nào chạy, chỗ nào hỏng. Thiếu phần nào thì tải ngay trong tab, dùng xong thì dọn được. iOS cần macOS và Xcode.
-- **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho.
+- **Git.** Stage theo file hoặc theo đoạn, commit, diff, nhánh, sơ đồ commit, và thư mục chứa nhiều kho. Mỗi dự án một tài khoản GitHub, qua GitHub CLI.
 - **Terminal, task và debug** qua Debug Adapter Protocol.
 - **Kiểm tra bảo mật.** Lỗ hổng đã biết trong thư viện (đối chiếu ngay trên máy), quét mã theo OWASP Top 10 bằng Semgrep, tìm khoá bị lộ bằng Gitleaks, tìm mã độc trong dự án, commit, nhánh hoặc pull request bằng YARA-X.
 - **Extension** chạy bằng WebAssembly trong sandbox và phải xin từng quyền. Không dùng được extension của VS Code.
@@ -73,7 +73,7 @@ Không thu thập số liệu, không cần tài khoản Esu IDE. App kết nố
 | Apple, qua Xcode | Khi bạn bấm nút tải simulator iOS | Không bấm |
 | Trang web | Chỉ những trang bạn mở. Tab còn mở sẽ tải lại khi bạn quay lại tab đó. Trang không mở được file trên máy, không dùng được camera, không tải file về | Cài đặt, để mở link bằng trình duyệt |
 
-Claude Code, language server, Git và extension tự mở kết nối của chúng.
+Claude Code, language server, Git, GitHub CLI và extension tự mở kết nối của chúng.
 
 ## Đóng góp
 

@@ -92,6 +92,24 @@ pub fn risky(s: &str) -> bool {
     })
 }
 
+/// Đường dẫn một file riêng của máy này trong `.esu/local/`, tạo thư mục nếu chưa có.
+pub(crate) fn local(root: &Path, name: &str) -> Result<PathBuf> {
+    // Kho tải về có thể đặt sẵn liên kết trỏ ra ngoài dự án.
+    let dir = root.join(".esu/local");
+    let (file, ignore) = (dir.join(name), dir.join(".gitignore"));
+    for p in [&root.join(".esu"), &dir, &file, &ignore] {
+        if p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("{} là liên kết", p.display());
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
+    // `*` che cả chính nó, nên git của dự án không thấy gì mới.
+    if !ignore.exists() {
+        std::fs::write(&ignore, "*\n")?;
+    }
+    Ok(file)
+}
+
 fn log(root: &Path) -> PathBuf {
     root.join(".esu/local/prompts.jsonl")
 }
@@ -101,19 +119,7 @@ pub fn record(root: &Path, kind: Kind, text: &str) -> Result<()> {
     if risky(text) {
         return Ok(());
     }
-    // Kho tải về có thể đặt sẵn liên kết trỏ ra ngoài dự án.
-    let (dir, file) = (root.join(".esu/local"), log(root));
-    for p in [root.join(".esu"), dir.clone(), file.clone(), dir.join(".gitignore")] {
-        if p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-            bail!("{} là liên kết", p.display());
-        }
-    }
-    std::fs::create_dir_all(&dir)?;
-    // `*` che cả chính nó, nên git của dự án không thấy gì mới.
-    let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, "*\n")?;
-    }
+    let file = local(root, "prompts.jsonl")?;
     if file.metadata().is_ok_and(|m| m.len() > LOG_MAX) {
         let all = std::fs::read_to_string(&file)?;
         let lines: Vec<_> = all.lines().collect();

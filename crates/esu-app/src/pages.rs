@@ -106,6 +106,16 @@ impl Esu {
                 .child(run("acc-find", t("Tìm trên máy này…").into(), Cmd::FindAccounts, cx))
                 .when(!self.profiles.is_empty(), |d| d.child(button("acc-check", t("Kiểm tra đăng nhập"), false).on_click(cx.listener(|this, _, _, cx| { this.sign_ins.clear(); this.check_sign_in(cx); cx.notify() })))))
             .child(note(t("IDE không tự thêm tài khoản nào. Đăng nhập do Claude Code tự làm; IDE không đọc hay lưu token.")).px(px(0.)))
+            .child(part(t("Tài khoản GitHub của từng dự án")))
+            .children(self.projects.iter().enumerate().map(|(i, p)| {
+                let ((name, bad), id) = (self.github_label(p), p.id);
+                div().flex().items_center().gap(px(10.)).h(px(36.)).max_w(px(760.)).child(icon(I::Github, 14., if bad { YEL } else { MUT }))
+                    .child(div().flex_1().min_w_0().flex().gap(px(8.)).items_center().child(div().flex_none().child(p.name.clone())).child(faint(p.root.display().to_string())))
+                    .child(button(("hub", i), name, false).on_click(cx.listener(move |this, _, w, cx| this.pick_github(id, w, cx))))
+            }))
+            .child(div().py(px(10.)).flex().child(run("hub-new", t("Đăng nhập tài khoản GitHub khác…").into(), Cmd::GithubLogin, cx)))
+            .child(note(tr!("Lựa chọn nằm ở {} trong dự án, chỉ trên máy này. Git trong terminal, Claude và các app khác cũng theo tài khoản đó. Token do GitHub CLI giữ; IDE không đọc hay lưu.", esu_core::github::CONFIG)).px(px(0.)))
+            .when(self.hub.missing, |d| d.child(note(t("Cần GitHub CLI để dùng nhiều tài khoản GitHub. Cài từ https://cli.github.com rồi thử lại.")).px(px(0.))))
             .when(!tools.is_empty(), |d| d.child(part(t("Language server còn thiếu"))).children(tools.into_iter().map(|x| div().py(px(3.)).font_family(mono()).text_size(px(12.)).text_color(c(MUT)).child(message(&x)))))
             .into_any_element()
     }

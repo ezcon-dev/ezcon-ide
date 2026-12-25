@@ -91,6 +91,8 @@ pub struct Options<'a> {
     /// Chép `resume` thành phiên mới, phiên cũ giữ nguyên.
     pub fork: bool,
     pub extra: &'a [&'a str],
+    /// Biến môi trường riêng của dự án.
+    pub env: Vec<(String, String)>,
 }
 
 impl Agent {
@@ -123,7 +125,7 @@ impl Agent {
             }
         }
         // Giữ bản cũ của file Claude sửa, để lệnh quay lại khôi phục được.
-        cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true").env("CLAUDE_CONFIG_DIR", &o.profile.config_dir)
+        cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true").env("CLAUDE_CONFIG_DIR", &o.profile.config_dir).envs(o.env)
             .current_dir(o.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -408,7 +410,7 @@ mod tests {
                     let dir = crate::files::test_dir("live");
                     let (tx, rx) = std::sync::mpsc::channel();
                     let mut a = Agent::start(
-                        Options { binary: &bin, root: &dir, profile: &p, resume: None, model: Some("haiku"), effort: None, mode: None, rewind_to: None, fork: false, extra: &["--strict-mcp-config", "--setting-sources", ""] },
+                        Options { binary: &bin, root: &dir, profile: &p, resume: None, model: Some("haiku"), effort: None, mode: None, rewind_to: None, fork: false, extra: &["--strict-mcp-config", "--setting-sources", ""], env: vec![] },
                         tx,
                     )
                     .unwrap();

@@ -302,6 +302,8 @@ pub struct Project {
     pub repos: Vec<git::Repo>,
     pub repo: PathBuf,
     pub git: Option<git::Status>,
+    /// Tài khoản GitHub đã chọn cho dự án, hoặc lý do chưa áp dụng được.
+    pub github: Result<Option<String>, String>,
     /// Nhánh và graph; chỉ đọc khi khung Git hoặc trang graph đang mở.
     pub history: Option<Arc<git::History>>,
     pub history_limit: usize,
@@ -362,6 +364,7 @@ impl Project {
             repos: vec![],
             repo: saved.repo.clone(),
             git: None,
+            github: Ok(esu_core::github::name(&saved.root)),
             history: None,
             history_limit: crate::git_view::PAGE,
             commit: None,

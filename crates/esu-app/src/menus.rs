@@ -55,7 +55,7 @@ pub fn set(cx: &mut App) {
         ]),
         menu(t("Đi tới"), vec![
             item(Cmd::QuickOpen), item(Cmd::Symbols), item(Cmd::AllSymbols), item(Cmd::GotoLine), line(), MenuItem::action(t("Đi tới định nghĩa"), GoToDefinition), item(Cmd::References), line(),
-            item(Cmd::NextTab), item(Cmd::PrevTab), line(), item(Cmd::Branch),
+            item(Cmd::NextTab), item(Cmd::PrevTab), line(), item(Cmd::Branch), item(Cmd::Github),
         ]),
         menu(t("Chạy"), vec![
             item(Cmd::StartDebug), item(Cmd::StopDebug), item(Cmd::StepOver), item(Cmd::StepIn), item(Cmd::StepOut), item(Cmd::Breakpoint), line(), item(Cmd::RunTask), line(),

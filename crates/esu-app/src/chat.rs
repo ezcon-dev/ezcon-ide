@@ -140,6 +140,7 @@ impl Esu {
     /// Bật Claude Code cho dự án này nếu chưa chạy. Bật không tốn hạn mức.
     pub fn wake_agent(&mut self, cx: &mut Context<Self>) -> bool {
         let (tx, binary, run) = (self.tx.clone(), self.claude.clone(), self.id());
+        let state = self.store.dir().to_path_buf();
         let Some(p) = self.projects.get_mut(self.active) else { return false };
         if p.chat.agent.is_some() {
             return true;
@@ -153,6 +154,7 @@ impl Esu {
             return false;
         };
         let set = &p.saved.claude;
+        let env = esu_core::github::env(&p.root, &state);
         // Cho Claude thấy file đang mở và lỗi trong IDE, như trong VS Code.
         let ide = std::env::current_exe().ok().map(|e| json!({"mcpServers":{"esu-ide":{"command":e,"args":["mcp","--project",p.root]}}}).to_string());
         let mut extra = vec![];
@@ -161,7 +163,7 @@ impl Esu {
         }
         let o = agent::Options {
             binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref().or(p.chat.fork.as_ref().map(|f| f.session.as_str())), model: set.model.as_deref(), effort: set.effort.as_deref(),
-            mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), fork: p.chat.session.is_none(), extra: &extra,
+            mode: set.mode.as_deref().filter(|m| *m != "default"), rewind_to: p.chat.rewind_to.as_deref(), fork: p.chat.session.is_none(), extra: &extra, env,
         };
         match agent::Agent::start(o, bridge(tx, p.id, move |e| Msg::Agent(run, e))) {
             Ok(mut a) => {

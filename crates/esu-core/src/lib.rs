@@ -7,6 +7,7 @@ pub mod dap;
 pub mod files;
 pub mod desktop;
 pub mod git;
+pub mod github;
 pub mod governor;
 pub mod hint;
 pub mod imports;

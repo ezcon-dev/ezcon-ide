@@ -151,6 +151,16 @@ impl Esu {
             .child(div().h(px(ROW * (n as f32).min(8.))).child(list)).into_any_element())
     }
 
+    /// Tài khoản GitHub của dự án; bấm để đổi.
+    fn github_chip(&self, cx: &mut Cx) -> AnyElement {
+        let p = self.cur().unwrap();
+        let ((name, bad), id) = (self.github_label(p), p.id);
+        let tip = match &p.github { Err(e) => crate::i18n::message(e), _ => t("Tài khoản GitHub cho mọi kho trong dự án này").into() };
+        row("github", false).flex_none().mb(px(6.)).role(Role::Button).aria_label(tr!("Tài khoản GitHub: {name}")).tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            .on_click(cx.listener(move |this, _, w, cx| this.pick_github(id, w, cx)))
+            .child(icon(I::Github, 14., if bad { YEL } else { MUT })).child(div().flex_1().min_w_0().truncate().when(bad, |d| d.text_color(c(YEL))).child(name)).child(icon(I::ChevronDown, 12., MUT)).into_any_element()
+    }
+
     pub fn git_side(&mut self, cx: &mut Cx) -> AnyElement {
         let p = self.cur().unwrap();
         let Some(g) = p.git.clone() else {
@@ -172,7 +182,7 @@ impl Esu {
         let [branches_open, graph_open] = self.git_open;
         let locals = history.refs.iter().filter(|r| r.kind == RefKind::Local).count();
         let state = format!("{}{}", g.branch, if g.files.is_empty() { t(", không có thay đổi") } else { "" });
-        div().size_full().flex().flex_col().overflow_hidden().child(head).children(self.repo_list(cx))
+        div().size_full().flex().flex_col().overflow_hidden().child(head).children(self.repo_list(cx)).child(self.github_chip(cx))
             .child(div().flex_none().px(px(12.)).flex().flex_col().gap(px(6.)).child(Textarea::new(&self.commit_input))
                 .child(button("commit", tr!("Commit vào {}", if p.repo.as_os_str().is_empty() { g.branch.clone() } else { format!("{}: {}", name_of(&p.repo), g.branch) }), true).on_click(cx.listener(|this, _, w, cx| this.commit(w, cx)))))
             .child(note(format!("{state}  {}", sync(g.ahead, g.behind))).flex_none())
