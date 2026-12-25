@@ -51,7 +51,7 @@ pub fn set(cx: &mut App) {
         menu(t("Xem"), vec![
             item(Cmd::Commands), line(), item(Cmd::Explorer), item(Cmd::Search), item(Cmd::Git), item(Cmd::Debug), item(Cmd::Security), line(),
             item(Cmd::Overview), item(Cmd::Processes), item(Cmd::Graph), item(Cmd::AgentGraph), line(),
-            item(Cmd::Read), item(Cmd::ReadBeside), item(Cmd::Browse), line(), item(Cmd::ToggleSide), item(Cmd::TogglePanel), item(Cmd::ToggleChat), line(), MenuItem::action(t("Toàn màn hình"), FullScreen),
+            item(Cmd::Read), item(Cmd::ReadBeside), item(Cmd::Browse), item(Cmd::Simulator), line(), item(Cmd::ToggleSide), item(Cmd::TogglePanel), item(Cmd::ToggleChat), line(), MenuItem::action(t("Toàn màn hình"), FullScreen),
         ]),
         menu(t("Đi tới"), vec![
             item(Cmd::QuickOpen), item(Cmd::Symbols), item(Cmd::AllSymbols), item(Cmd::GotoLine), line(), MenuItem::action(t("Đi tới định nghĩa"), GoToDefinition), item(Cmd::References), line(),

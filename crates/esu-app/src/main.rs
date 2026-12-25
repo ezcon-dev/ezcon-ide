@@ -21,6 +21,7 @@ mod pages;
 mod language;
 mod project;
 mod reader;
+mod sim;
 mod term_view;
 mod ui;
 mod update;

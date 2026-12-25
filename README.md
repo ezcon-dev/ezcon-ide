@@ -17,6 +17,7 @@ Written in Rust on [GPUI](https://www.gpui.rs). No Electron: the editor and ever
 - **Documents you can read, not just edit.** Markdown, LaTeX, PDF, Word, PowerPoint, spreadsheets, CSV, Jupyter notebooks, EPUB and more open as a document. Switch to the source, or see both side by side, with one click.
 - **Web pages in a tab.** Click a link in a document or in Claude's answer and the page opens inside the window, handy for a site running on `localhost`. On macOS this is on; on Windows it is new and can be turned on in Settings; on Linux links open in your browser.
 - **Claude Code, one account per project.** Several sessions in tabs, `/fork` and `/branch` to copy a conversation into its own tab, permission prompts, plan review, session history, optional AI suggestions while you write a prompt, and a graph of the subagents Claude starts. Esu IDE runs the Claude Code you installed and never reads or stores its tokens.
+- **iOS and Android simulators in a tab.** Run your app next to its code. Claude can operate it too: ask it to go through the main flows and it reports what works and what breaks. Missing parts can be downloaded from the tab and removed when you are done. iOS needs macOS and Xcode.
 - **Git.** Stage by file or by hunk, commit, diff, branches, a commit graph, and folders that contain several repositories.
 - **Terminal, tasks and debugging** through the Debug Adapter Protocol.
 - **Security checks.** Known vulnerabilities in your dependencies (matched on your machine), OWASP Top 10 code scanning with Semgrep, leaked-secret search with Gitleaks, and malware search in the project, a commit, a branch or a pull request with YARA-X.
@@ -68,6 +69,8 @@ There is no telemetry and no Esu IDE account. The app contacts these services:
 | GitHub (DataDog/guarddog) | When you search for malware, at most once a day, to download the rules | Do not run the search |
 | The Git remote of the project | When you scan a pull request, to fetch it | Do not scan pull requests |
 | Extension marketplaces | Only those you add yourself | Remove the marketplace |
+| dl.google.com | When you open the Simulator tab without an Android emulator, to show the download size and license; the download starts only when you accept | Do not open the tab |
+| Apple, through Xcode | When you press the button that downloads the iOS simulator | Do not press it |
 | Websites | Only those you open. Tabs left open load again when you come back to them. A page cannot open files on your computer, use the camera or download files | Settings, to open links in your browser |
 
 Claude Code, language servers, Git and extensions make their own connections.
@@ -78,6 +81,7 @@ Claude Code, language servers, Git and extensions make their own connections.
 |---|---|
 | `crates/esu-app` | Windows, views and commands. The only crate that depends on GPUI |
 | `crates/esu-core` | Projects, files, Git, language features, terminal, Claude Code protocol |
+| `crates/esu-sim` | iOS and Android simulators, and the tools Claude uses to operate them |
 | `crates/esu-ext` | Extensions, marketplace, updates and signatures |
 | `engines/esu-sec` | Vulnerability matcher, a separate program with its own version |
 | `engines/esu-pentest` | Runs security testing tools you installed, against your own systems. Not part of the packages |
@@ -92,4 +96,4 @@ Bug reports, translations and code are welcome, in English or Vietnamese. Start 
 
 [Apache License 2.0](LICENSE). Release packages also contain Semgrep, Gitleaks, YARA-X and other components under [their own licenses](third-party/NOTICE.md).
 
-Esu IDE is an independent project. It is not made or endorsed by Anthropic, Semgrep, Gitleaks or Microsoft. Claude is a trademark of Anthropic.
+Esu IDE is an independent project. It is not made or endorsed by Anthropic, Semgrep, Gitleaks, Microsoft, Apple or Google. Claude is a trademark of Anthropic.

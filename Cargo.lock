@@ -2161,6 +2161,7 @@ dependencies = [
  "esu-core",
  "esu-doc",
  "esu-ext",
+ "esu-sim",
  "gpui-kit",
  "gpui-webview",
  "gpui_platform",
@@ -2243,6 +2244,25 @@ dependencies = [
  "ureq",
  "wasmi",
  "wat",
+ "zip",
+]
+
+[[package]]
+name = "esu-sim"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "cc",
+ "esu-core",
+ "image",
+ "libc",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "ureq",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

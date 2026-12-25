@@ -157,7 +157,7 @@ impl Esu {
         let ide = std::env::current_exe().ok().map(|e| json!({"mcpServers":{"esu-ide":{"command":e,"args":["mcp","--project",p.root]}}}).to_string());
         let mut extra = vec![];
         if let Some(c) = &ide {
-            extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan"]);
+            extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan,mcp__esu-ide__simulator_open,mcp__esu-ide__simulator_app,mcp__esu-ide__simulator_screen,mcp__esu-ide__simulator_act,mcp__esu-ide__simulator_log,mcp__esu-ide__simulator_report"]);
         }
         let o = agent::Options {
             binary: &binary, root: &p.root, profile: &profile, resume: p.chat.session.as_deref().or(p.chat.fork.as_ref().map(|f| f.session.as_str())), model: set.model.as_deref(), effort: set.effort.as_deref(),

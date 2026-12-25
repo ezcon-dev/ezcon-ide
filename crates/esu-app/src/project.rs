@@ -102,6 +102,7 @@ pub enum Tab {
     Image(ImageTab),
     Doc(DocTab),
     Web(Entity<Web>),
+    Sim(Entity<crate::sim::Sim>),
     Diff(DiffTab),
     Page(Page),
 }

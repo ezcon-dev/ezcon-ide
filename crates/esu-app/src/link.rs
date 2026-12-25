@@ -80,6 +80,19 @@ impl Esu {
                 self.open(&path, Some((line, 0)), None, window, cx);
                 json!({"opened": true})
             }
+            Some("sim") if v["open"] == true => {
+                if ix != self.active { self.activate(ix, window, cx) }
+                let want = serde_json::from_value(v["want"].clone()).ok();
+                match self.simulator(window, cx) { Some(s) => s.update(cx, |s, cx| s.wanted(true, want, window, cx)), None => json!({"error": "Không mở được tab Simulator"}) }
+            }
+            Some(op @ ("sim" | "sim_step" | "sim_report")) => {
+                let Some(s) = self.projects[ix].tabs.iter().find_map(|t| if let Tab::Sim(s) = t { Some(s.clone()) } else { None }) else { return json!({"state": "missing", "note": "Tab Simulator đã đóng"}) };
+                s.update(cx, |s, cx| match op {
+                    "sim_step" => { s.step(v, window, cx); json!({}) }
+                    "sim_report" => { s.reported(v, cx); json!({}) }
+                    _ => s.wanted(false, None, window, cx),
+                })
+            }
             _ => json!({"error": "Không hiểu yêu cầu"}),
         }
     }

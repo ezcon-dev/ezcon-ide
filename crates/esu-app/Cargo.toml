@@ -14,6 +14,7 @@ path = "src/main.rs"
 esu-core.workspace = true
 esu-doc.workspace = true
 esu-ext.workspace = true
+esu-sim.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

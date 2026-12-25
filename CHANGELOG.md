@@ -2,6 +2,18 @@
 
 Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver.org); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Added
+
+- Simulator tab: run iOS and Android apps inside the window, with touch, two-finger gestures (hold Alt), scrolling, keyboard, paste, rotation, dark mode, screenshots and drag and drop of `.app` and `.apk` files. Open it with "View: iOS and Android Simulator" in "All commands". iOS needs macOS and Xcode; Android works with the SDK you have, or Esu IDE downloads one from Google after you accept the license. Android on Windows and Linux is new and little tested.
+- Claude can test your app in the simulator. It taps, types, swipes and rotates, reads the screen and the app's log, goes through the main flows, and reports what passed and what failed in the tab. It only uses the device open in that project's tab.
+- Clean up simulators: see the disk space they use, then erase data, delete devices or remove downloaded parts. Devices you created yourself are not touched. Closing the tab asks whether to turn the device off, and devices Esu IDE started turn off when it quits.
+
+### Fixed
+
+- Shortcuts work right away after opening Settings or another page from a tab that had the keyboard.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added

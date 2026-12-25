@@ -5,6 +5,7 @@ use crate::i18n::{t, tr};
 use crate::language::{Assist, Doc};
 use crate::project::*;
 use crate::reader::Reader;
+use crate::sim::Sim;
 use crate::web::Web;
 use crate::term_view::TermView;
 use crate::ui;
@@ -91,7 +92,7 @@ pub fn remember_executable() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
+    Simulator, QuickOpen, Commands, OpenFolder, Save, SaveAll, CloseTab, NextTab, PrevTab, GotoLine, Symbols, AllSymbols, Suggest, Format, Rename, UndoRename, References, LanguageServers,
     Explorer, Search, Git, Debug, Security, Processes, Overview, Settings, ToggleSide, TogglePanel, ToggleChat, NewTerminal,
     CloseTerminal, RunTask, ScanCves, UpdateCves, AskClaudeCves, ScanCode, ScanSecrets, ScanMalware, ScanPull, NewChat, StopClaude, Account, Branch, NewBranch, Graph, AgentGraph, About, Update, Licenses, SleepProject, RemoveProject,
     StartDebug, StopDebug, StepOver, StepIn, StepOut, Breakpoint, NewFile, DeleteFile, RefreshTree, Dismiss, OpenInClaude,
@@ -107,7 +108,7 @@ pub struct Do(pub Cmd);
 pub struct Switch(pub usize);
 
 /// Tên hiện trong Command Palette và phím tắt giống VS Code.
-pub const COMMANDS: [(Cmd, &str, &str); 74] = [
+pub const COMMANDS: [(Cmd, &str, &str); 75] = [
     (Cmd::QuickOpen, "Mở nhanh file", "cmd-p"),
     (Cmd::Commands, "Hiện mọi lệnh", "cmd-shift-p"),
     (Cmd::OpenFolder, "File: Thêm thư mục dự án", "cmd-o"),
@@ -137,6 +138,7 @@ pub const COMMANDS: [(Cmd, &str, &str); 74] = [
     (Cmd::Read, "Xem: Đọc tài liệu / mã nguồn", "cmd-shift-v"),
     (Cmd::ReadBeside, "Xem: Bản đọc bên cạnh mã nguồn", ""),
     (Cmd::Browse, "Xem: Trang web", ""),
+    (Cmd::Simulator, "Xem: Simulator iOS và Android", ""),
     (Cmd::Settings, "Cài đặt", "cmd-,"),
     (Cmd::ToggleSide, "Xem: Ẩn/hiện thanh bên", "cmd-b"),
     (Cmd::TogglePanel, "Xem: Ẩn/hiện bảng dưới", "cmd-j"),
@@ -345,6 +347,8 @@ pub struct Esu {
     pub source_first: bool,
     /// Mở link web ngay trong app; `None` là theo mặc định của hệ điều hành.
     pub links_here: Option<bool>,
+    /// Máy ảo do Esu bật trong lần chạy này: thoát app thì tắt chúng.
+    pub sims: std::collections::HashMap<String, esu_sim::Device>,
     /// Đang có menu chuột phải phủ lên vùng giữa: 1 là vừa mở, 2 là đã bấm lần nữa. Trang web phải ẩn trong lúc đó.
     pub cover: u8,
     pub cve: CveSettings,
@@ -485,6 +489,8 @@ impl Esu {
             }),
             cx.on_app_quit(|this, cx| {
                 this.persist(cx);
+                // Máy ảo do Esu bật mà không ai thấy thì chỉ tốn RAM.
+                for d in std::mem::take(&mut this.sims).into_values() { esu_sim::quit(this.store.dir(), &d) }
                 async {}
             }),
         ];
@@ -533,6 +539,7 @@ impl Esu {
             theme: saved.theme,
             source_first: saved.source_first,
             links_here: saved.links_here,
+            sims: Default::default(),
             cover: 0,
             cve: saved.cve,
             cve_retry: 0,
@@ -914,6 +921,40 @@ impl Esu {
         if let Some(p) = self.cur_mut() { p.tabs.push(tab); p.tab = p.tabs.len() - 1 }
     }
 
+    /// Tab Simulator của dự án đang xem; chưa có thì mở.
+    pub(crate) fn simulator(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Sim>> {
+        let (esu, dir, root) = (cx.weak_entity(), self.store.dir().to_path_buf(), self.cur()?.root.clone());
+        if let Some(i) = self.cur()?.tabs.iter().position(|t| matches!(t, Tab::Sim(_))) { self.cur_mut()?.tab = i } else {
+            let tab = Tab::Sim(cx.new(|cx| Sim::new(esu, root, dir, window, cx)));
+            let p = self.cur_mut()?;
+            p.tabs.push(tab);
+            p.tab = p.tabs.len() - 1;
+        }
+        cx.notify();
+        let p = self.cur()?;
+        if let Tab::Sim(s) = &p.tabs[p.tab] { Some(s.clone()) } else { None }
+    }
+
+    /// Đóng tab Simulator: hỏi xem để máy ảo chạy tiếp, tắt đi, hay dọn dẹp.
+    fn close_sim(&mut self, sim: Entity<Sim>, d: esu_sim::Device, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.cur().map(|p| p.id);
+        let r = window.prompt(PromptLevel::Info, &tr!("Dùng xong {}?", d.name), Some(t("Tắt máy thì dữ liệu trong máy ảo vẫn còn cho lần sau. Dọn dẹp cho bạn chọn xoá dữ liệu, máy ảo và phần đã tải về.")), &[t("Tắt máy"), t("Huỷ"), t("Để chạy nền"), t("Dọn dẹp")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(a) = r.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if a == 1 { return }
+                if a == 3 { return sim.update(cx, |s, cx| s.tidy(window, cx)) }
+                if a == 0 {
+                    this.sims.remove(&d.id);
+                    let dir = this.store.dir().to_path_buf();
+                    cx.background_executor().spawn(async move { if let Err(e) = esu_sim::stop(&dir, &d) { log::warn!("simulator: {e:#}") } }).detach();
+                }
+                let Some(ix) = this.projects.iter().position(|p| Some(p.id) == id) else { return };
+                if let Some(t) = this.projects[ix].tabs.iter().position(|t| matches!(t, Tab::Sim(s) if *s == sim)) { this.drop_tab(ix, t, window, cx) }
+            });
+        }).detach();
+    }
+
     /// Đổi cách xem một file có bản đọc.
     pub(crate) fn set_view(&mut self, path: &Path, view: View, cx: &mut Context<Self>) {
         let (Some(kind), esu) = (Kind::of(path).filter(|k| k.source()), cx.weak_entity()) else { return };
@@ -1011,6 +1052,7 @@ impl Esu {
             return window.focus(&r.read(cx).focus.clone(), cx);
         }
         if let Some(Tab::Web(w)) = self.cur().and_then(|p| p.tabs.get(p.tab)) { return w.clone().update(cx, |w, cx| w.grab(window, cx)) }
+        if let Some(Tab::Sim(w)) = self.cur().and_then(|p| p.tabs.get(p.tab)) { return window.focus(&w.read(cx).focus.clone(), cx) }
         match self.cur().and_then(Project::file).map(|f| f.editor.clone()) {
             Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
             None => window.focus(&self.focus, cx),
@@ -1243,6 +1285,8 @@ impl Esu {
             .detach();
             return;
         }
+        let sim = if let Some(Tab::Sim(s)) = p.tabs.get(tab) { s.read(cx).device().map(|d| (s.clone(), d)) } else { None };
+        if let Some((s, d)) = sim { return self.close_sim(s, d, window, cx) }
         self.drop_tab(ix, tab, window, cx);
     }
 
@@ -1293,6 +1337,8 @@ impl Esu {
         if graph {
             self.refresh_git(cx);
         }
+        // Tab vừa bị che không được giữ bàn phím, nếu không phím tắt sẽ rơi vào nó.
+        self.focus_tab(window, cx);
         cx.notify();
     }
 
@@ -2402,6 +2448,7 @@ impl Esu {
                 self.focus_tab(window, cx);
                 cx.notify();
             }
+            Cmd::Simulator => { if self.simulator(window, cx).is_some() { self.focus_tab(window, cx) } }
             Cmd::Read | Cmd::ReadBeside => {
                 let Some((path, now)) = self.cur().and_then(Project::file).map(|f| (f.path.clone(), f.view)) else { return };
                 if !Kind::of(&path).is_some_and(Kind::source) { return self.say(t("File này không có bản đọc"), false, cx) }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/esu-core", "crates/esu-doc", "crates/esu-ext", "crates/esu-app"]
+members = ["crates/esu-core", "crates/esu-doc", "crates/esu-ext", "crates/esu-sim", "crates/esu-app"]
 # Engine CVE có workspace và phiên bản riêng.
 exclude = ["engines", "sdk"]
 
@@ -20,6 +20,7 @@ ignore = "0.4"
 esu-core = { path = "crates/esu-core" }
 esu-doc = { path = "crates/esu-doc" }
 esu-ext = { path = "crates/esu-ext" }
+esu-sim = { path = "crates/esu-sim" }
 
 # GPUI chưa đạt 1.0: khoá đúng phiên bản, chỉ esu-app được phụ thuộc vào nó.
 gpui-kit = { version = "=1.1.0", default-features = false }
@@ -31,6 +32,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+
+# Thu nhỏ từng khung hình của simulator: không tối ưu thì chậm hàng chục lần.
+[profile.dev.package.esu-sim]
+opt-level = 3
 
 [profile.release]
 debug = false

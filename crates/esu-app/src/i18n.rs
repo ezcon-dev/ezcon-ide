@@ -161,12 +161,12 @@ mod tests {
         assert!(!en.is_empty(), "en.json hỏng");
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut missing = std::collections::BTreeSet::new();
-        for c in ["esu-app", "esu-core", "esu-doc", "esu-ext"] {
+        for c in ["esu-app", "esu-core", "esu-doc", "esu-ext", "esu-sim"] {
             let all = esu_core::files::walk(&base.join(c).join("src"), 1000);
             for f in all.iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.to_string_lossy().contains("tests")) {
                 let f = base.join(c).join("src").join(f);
                 // `mcp.rs` nói chuyện với Claude, không phải với người dùng.
-                if ["mcp.rs", "i18n.rs", "cli.rs"].contains(&f.file_name().unwrap().to_str().unwrap()) { continue }
+                if ["mcp.rs", "tools.rs", "i18n.rs", "cli.rs"].contains(&f.file_name().unwrap().to_str().unwrap()) { continue }
                 for s in strings(&std::fs::read_to_string(&f).unwrap()) {
                     let vi = s.chars().any(|c| "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ".contains(c.to_lowercase().next().unwrap()));
                     // Một chữ cái lẻ là bảng tra ký tự của LaTeX.

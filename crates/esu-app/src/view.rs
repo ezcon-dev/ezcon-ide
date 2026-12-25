@@ -169,6 +169,7 @@ impl Esu {
             let at = p.main_ix();
             for (k, t) in p.tabs.iter().enumerate() {
                 if let Tab::Web(w) = t { w.clone().update(cx, |w, cx| w.show(free && i == self.active && k == at, cx)) }
+                if let Tab::Sim(s) = t { s.clone().update(cx, |s, cx| s.show(i == self.active && k == at, cx)) }
             }
         }
     }
@@ -500,6 +501,7 @@ impl Esu {
                 Tab::Image(i) => (name_of(&i.path), INK, false),
                 Tab::Doc(d) => (name_of(&d.path), INK, false),
                 Tab::Web(w) => (w.read(cx).name(), INK, false),
+                Tab::Sim(s) => (s.read(cx).name(), INK, false),
                 Tab::Diff(d) => (if let Some(a) = &d.against { format!("{} ↔ {}", name_of(a), name_of(&d.path)) } else { format!("{} ({})", name_of(&d.path), match &d.commit { Some((id, _)) => &id[..7.min(id.len())], None if d.staged => t("đã stage"), None => t("thay đổi") }) }, INK, false),
                 Tab::Page(page) => (match page { Page::Extensions => "Extension".into(), Page::Report(n, _) => n.to_string(), Page::Security => t("Bảo mật").into(), Page::Code(Kind::Owasp) => "OWASP Top 10".into(), Page::Code(Kind::Secrets) => t("Khoá bị lộ").into(), Page::Code(Kind::Malware) => t("Mã độc").into(), Page::Overview => t("Tổng quan").into(), Page::Processes => t("Tiến trình và RAM").into(), Page::Settings => t("Cài đặt").into(), Page::Graph => "Git graph".into(), Page::Agents => t("Sơ đồ agent").into() }, INK, false),
             };
@@ -508,8 +510,9 @@ impl Esu {
                 .map(|d| if on { d.bg(c(BG)) } else { d.text_color(c(MUT)).hover(|s| s.bg(c(SIDE))) })
                 .on_click(cx.listener(move |this, _, w, cx| { if let Some(p) = this.cur_mut() { p.tab = i } this.focus_tab(w, cx); cx.notify() }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
-                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) | Tab::Web(_) => None }.map(|p| file_icon(p, 14.)))
+                .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) | Tab::Web(_) | Tab::Sim(_) => None }.map(|p| file_icon(p, 14.)))
                 .when(matches!(x, Tab::Web(_)), |d| d.child(icon(I::Globe, 14., MUT)))
+                .when(matches!(x, Tab::Sim(_)), |d| d.child(icon(I::Smartphone, 14., MUT)))
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
                     .on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); this.close(i, w, cx) })))
@@ -541,6 +544,7 @@ impl Esu {
             Tab::Page(Page::Settings) => self.settings(cx),
             Tab::Page(Page::Extensions) => self.extensions_page(cx),
             Tab::Page(Page::Report(n, m)) => self.report_page(n.clone(), m.clone(), cx),
+            Tab::Sim(s) => s.clone().into_any_element(),
             // Chừa chỗ cho thẻ cập nhật ở góc dưới, vì trang web đè lên nó.
             Tab::Web(w) => div().size_full().when(self.update_card(cx).is_some(), |d| d.pb(px(180.))).child(w.clone()).into_any_element(),
         };
