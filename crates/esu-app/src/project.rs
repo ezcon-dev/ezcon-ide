@@ -180,6 +180,8 @@ pub struct Chat {
     pub agent: Option<agent::Agent>,
     /// Lần chạy Claude của phiên này. Tiến trình cũ còn gửi nốt vài sự kiện sau khi bị thay.
     pub run: u64,
+    /// Tên phiên này với trình duyệt trong app. Giữ nguyên khi Claude được bật lại; trống khi chưa bật lần nào.
+    pub who: String,
     pub busy: bool,
     /// Lúc bắt đầu lượt này.
     pub since: Option<Instant>,
@@ -341,8 +343,8 @@ pub struct Project {
     pub outside: Option<bool>,
     /// Có thay đổi từ lúc người dùng rời dự án, và dấu vân tay để nhận ra.
     pub news: bool,
-    /// Người dùng đã bấm Dừng ở tab web Claude đang dùng; hết khi họ nhắn tiếp.
-    pub web_halt: bool,
+    /// Quyền và tab web của từng phiên Claude, theo tên phiên.
+    pub web: HashMap<String, Rc<std::cell::RefCell<crate::web::Seat>>>,
     /// MCP server theo lần hỏi Claude Code gần nhất.
     pub servers_seen: Option<Vec<crate::servers::Server>>,
     pub print: Option<u64>,
@@ -395,7 +397,7 @@ impl Project {
             ram: [0; 3],
             outside: None,
             news: false,
-            web_halt: false,
+            web: HashMap::new(),
             servers_seen: None,
             print: None,
             saved,
@@ -517,6 +519,11 @@ impl Project {
         else if self.outside.is_some() || self.chats().any(Chat::working) { Pulse::Working }
         else if self.news || self.chats().any(|c| c.unread) { Pulse::News }
         else { Pulse::Still }
+    }
+
+    /// Như `pulse`, tính cả câu hỏi đang đợi ở tab web.
+    pub fn pulse_now(&self, cx: &App) -> Pulse {
+        if self.web_asks(cx).is_some() { Pulse::Waiting } else { self.pulse() }
     }
 
     pub fn rel<'a>(&self, p: &'a Path) -> &'a Path {

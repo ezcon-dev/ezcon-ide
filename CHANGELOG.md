@@ -10,9 +10,14 @@ Notable changes to Esu IDE. Versions follow [Semantic Versioning](https://semver
 - Claude can test your app in the simulator. It taps, types, swipes and rotates, reads the screen and the app's log, goes through the main flows, and reports what passed and what failed in the tab. It only uses the device open in that project's tab.
 - A GitHub account for each project. Pick it in the Git panel, in Settings or with "Git: Choose GitHub Account for Project"; every GitHub repository in the project then fetches and pushes with that account, in the IDE, the terminal, Claude and other apps. Commits use that account's private GitHub address unless you set an email for the repository or folder. An SSH key that belongs to another account is bypassed with HTTPS. The choice is kept in `.esu/local/config.json`, only on your computer. Needs GitHub CLI (`gh`), which signs in and holds the tokens; Esu IDE does not read or store them.
 - Claude can use a browser inside Esu IDE. It opens your site in a tab, reads the page, clicks, types, takes screenshots, tries phone and tablet widths, and reads console errors and failed requests. Pages on your computer work right away; for any other site Esu IDE asks you first, and passwords, card numbers and one-time codes there are left for you to type. You see each step in the tab and can stop it at any time, or hand Claude a tab you already opened. macOS and Windows; not tested on Windows yet.
+- Claude sessions do not get in each other's way: each has its own browser tabs, up to six, and can open several at once. They open in the background, so you stay in the project you are working on; when Claude needs your permission for a site, the project shows "!" and a click takes you to the question. A page that opens a new window becomes another tab. Closing a session closes the tabs it opened, except the one you are looking at.
 - MCP page ("Claude: MCP Servers and Browser", or `/mcp`): see each server's status, add one from an address, a command or JSON copied from its docs, sign in, turn it off or remove it. A list of popular servers is included. Esu IDE shows the command and asks before adding a server that runs on your computer. Claude Code keeps the configuration and keys.
 - A switch lets Claude use your own Chrome through the Claude in Chrome extension.
 - Clean up simulators: see the disk space they use, then erase data, delete devices or remove downloaded parts. Devices you created yourself are not touched. Closing the tab asks whether to turn the device off, and devices Esu IDE started turn off when it quits.
+
+### Changed
+
+- Each project keeps its own cookies and sign-ins for web pages in tabs, so two projects on `localhost` no longer sign each other out. You need to sign in to those pages again once. On macOS 13 and earlier, projects still share them.
 
 ### Fixed
 

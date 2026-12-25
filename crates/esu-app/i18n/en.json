@@ -1290,5 +1290,9 @@
  "Địa chỉ phải là http hoặc https": "The address must be http or https",
  "Đọc bản thiết kế để dựng giao diện": "Read designs to build interfaces",
  "Đợi “{w}”": "Wait for “{w}”",
- "đang tắt": "off"
+ "đang tắt": "off",
+ "Claude ở {name} muốn dùng {site}. Bấm vào dự án đó để trả lời.": "Claude in {name} wants to use {site}. Click that project to answer.",
+ "Dự án này đang ngủ trong Esu IDE. Nhờ người dùng bấm mở nó rồi thử lại.": "This project is asleep in Esu IDE. Ask the user to open it, then try again.",
+ "Không có tab này": "No such tab",
+ "Đã có {MOST} tab. Đóng bớt bằng browser_tabs, hoặc mở ngay trong một tab đang có.": "There are already {MOST} tabs. Close some with browser_tabs, or use one you have open."
 }

@@ -141,6 +141,7 @@ impl Esu {
     pub fn wake_agent(&mut self, cx: &mut Context<Self>) -> bool {
         let (tx, binary, run) = (self.tx.clone(), self.claude.clone(), self.id());
         let state = self.store.dir().to_path_buf();
+        let who = self.who();
         let Some(p) = self.projects.get_mut(self.active) else { return false };
         if p.chat.agent.is_some() {
             return true;
@@ -157,14 +158,14 @@ impl Esu {
         let env = esu_core::github::env(&p.root, &state);
         // Cho Claude thấy file đang mở và lỗi trong IDE, như trong VS Code.
         let ide = std::env::current_exe().ok().map(|e| {
-            let mut args = vec![json!("mcp"), json!("--project"), json!(p.root)];
+            let mut args = vec![json!("mcp"), json!("--project"), json!(p.root), json!("--session"), json!(who)];
             if set.no_browser { args.push(json!("--no-browser")) }
             json!({"mcpServers":{"esu-ide":{"command":e,"args":args}}}).to_string()
         });
         let mut extra = vec![];
         if let Some(c) = &ide {
             extra.extend(["--mcp-config", c, "--allowedTools", "mcp__esu-ide__ide_state,mcp__esu-ide__open_in_ide,mcp__esu-ide__security_scan,mcp__esu-ide__simulator_open,mcp__esu-ide__simulator_app,mcp__esu-ide__simulator_screen,mcp__esu-ide__simulator_act,mcp__esu-ide__simulator_log,mcp__esu-ide__simulator_report,\
-                mcp__esu-ide__browser_open,mcp__esu-ide__browser_read,mcp__esu-ide__browser_act,mcp__esu-ide__browser_log"]);
+                mcp__esu-ide__browser_open,mcp__esu-ide__browser_tabs,mcp__esu-ide__browser_read,mcp__esu-ide__browser_act,mcp__esu-ide__browser_log"]);
         }
         if set.chrome { extra.push("--chrome") }
         let o = agent::Options {
@@ -218,7 +219,7 @@ impl Esu {
             return;
         }
         if !said.is_empty() && !said.starts_with('/') { self.remember(esu_core::recall::Kind::Sent, said, cx) }
-        if let Some(p) = self.cur_mut() { p.web_halt = false }
+        self.spoke();
         self.menu = None;
         self.chat_input.update(cx, |i, cx| i.set_value("", window, cx));
         cx.notify();
@@ -410,6 +411,7 @@ impl Esu {
         let (info, model, effort) = (c.info.take(), std::mem::take(&mut c.model), std::mem::take(&mut c.effort));
         let old = std::mem::replace(c, Chat { session, info, model, effort, ..Default::default() });
         cx.background_executor().spawn(async move { drop(old.agent) }).detach();
+        self.free_webs(self.active, cx);
         (self.chat_open, self.menu) = (true, None);
         self.load_history(cx);
         self.name_chats(self.active, cx);
@@ -534,6 +536,7 @@ impl Esu {
         let old = p.others.remove(if i > p.slot { i - 1 } else { i });
         if i < p.slot { p.slot -= 1 }
         cx.background_executor().spawn(async move { drop(old.agent) }).detach();
+        self.free_webs(self.active, cx);
         self.persist(cx);
         cx.notify();
     }

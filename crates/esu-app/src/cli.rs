@@ -34,7 +34,7 @@ fn run(a: &[String]) -> Result<()> {
             };
             let dir = std::env::var_os("ESU_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| Store::default_dir(&esu_core::os::home()));
             let mut extra: Vec<Box<dyn esu_core::mcp::Extra>> = vec![Box::new(esu_sim::tools::Tools::default())];
-            if crate::web::HERE && !a.iter().any(|a| a == "--no-browser") { extra.push(Box::new(esu_core::browser::tools::Tools)) }
+            if crate::web::HERE && !a.iter().any(|a| a == "--no-browser") { extra.push(Box::new(esu_core::browser::tools::Tools::new(a.iter().position(|a| a == "--session").and_then(|i| a.get(i + 1)).cloned()))) }
             esu_core::mcp::Server { store: Store::open(dir)?, only, extra }.serve()
         }
         (Some("ext"), Some(op @ ("check" | "pack")), Some(p)) => {

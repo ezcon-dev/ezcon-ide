@@ -215,7 +215,7 @@ impl Esu {
             .children(self.projects.iter().enumerate().map(|(i, p)| {
                 let on = i == self.active;
                 let asleep = p.state == State::Asleep;
-                let pulse = p.pulse();
+                let pulse = p.pulse_now(cx);
                 let mut label = format!("{}, {}", p.name, p.profile.as_ref().map_or(t("chưa chọn tài khoản"), |a| &a.name));
                 if let Some(s) = pulse_name(pulse) { label = format!("{label} · {s}") }
                 let label = SharedString::from(label);
@@ -511,7 +511,7 @@ impl Esu {
                 .on_click(cx.listener(move |this, _, w, cx| { if let Some(p) = this.cur_mut() { p.tab = i } this.focus_tab(w, cx); cx.notify() }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.close(i, w, cx)))
                 .children(match x { Tab::File(f) => Some(&f.path), Tab::Image(i) => Some(&i.path), Tab::Doc(d) => Some(&d.path), Tab::Diff(d) => Some(&d.path), Tab::Page(_) | Tab::Web(_) | Tab::Sim(_) => None }.map(|p| file_icon(p, 14.)))
-                .when_some(if let Tab::Web(w) = x { Some(w.read(cx).driven()) } else { None }, |d, on| d.child(if on { icon(I::Bot, 14., ACC) } else { icon(I::Globe, 14., MUT) }))
+                .when_some(if let Tab::Web(w) = x { Some((w.read(cx).driven(), w.read(cx).asking())) } else { None }, |d, (on, asks)| d.child(if on { icon(I::Bot, 14., if asks { YEL } else { ACC }) } else { icon(I::Globe, 14., MUT) }))
                 .when(matches!(x, Tab::Sim(_)), |d| d.child(icon(I::Smartphone, 14., MUT)))
                 .child(div().when(on, |d| d.text_color(c(colour))).child(name))
                 .child(icon_button(("close", i), if dirty { I::CircleDot } else { I::X }, if dirty { t("Chưa lưu, bấm để đóng") } else { t("Đóng") }).size(px(20.))
@@ -803,7 +803,7 @@ impl Esu {
                         .child(div().truncate().child(pr.and_then(|x| x.commits.first()).map_or(t("Chưa có commit").into(), |x| x.subject.clone())))
                         .child(faint(pr.and_then(|x| x.commits.first()).map(|x| ago(today - x.time)).unwrap_or_default())))
                     .child(div().w(px(200.)).flex_none().flex().flex_col().gap(px(3.)).text_size(px(12.)).child(tr!("{e} lỗi, {w} cảnh báo, {} TODO", pr.map_or(0, |x| x.todos.len()))).child(faint(cve)))
-                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { _ if pulse_name(p.pulse()).is_some() => pulse_name(p.pulse()).unwrap_or("").into(), State::Asleep => t("Ngủ").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
+                    .child(div().w(px(90.)).flex_none().text_size(px(12.)).text_color(c(MUT)).child(match p.state { _ if pulse_name(p.pulse_now(cx)).is_some() => pulse_name(p.pulse_now(cx)).unwrap_or("").into(), State::Asleep => t("Ngủ").into(), _ if p.ram.iter().sum::<u64>() == 0 => t("Chưa chạy gì").into(), _ => bytes(p.ram.iter().sum()) }))
             }))
             .child(faint(t("Cột xanh là số commit mỗi ngày trong 14 ngày gần nhất."))).into_any_element()
     }

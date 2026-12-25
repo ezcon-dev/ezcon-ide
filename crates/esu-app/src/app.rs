@@ -720,6 +720,8 @@ impl Esu {
             // Vừa nguội: các file đang mở cần lại language server.
             self.attach_all(ix, cx);
         }
+        // Dấu ! trên dự án là vì Claude đang hỏi ở tab web: đưa tới đúng chỗ.
+        if let Some(i) = self.projects[ix].web_asks(cx) { self.projects[ix].tab = i }
         if self.chat_open {
             self.load_history(cx);
         }
@@ -739,6 +741,8 @@ impl Esu {
         let mut tabs = vec![];
         let mut active = 0;
         for (i, t) in p.tabs.iter().enumerate() {
+            // Tab Claude tự mở là của phiên đang chạy, lần sau không mở lại.
+            if matches!(t, Tab::Web(w) if w.read(cx).made()) { continue }
             if i <= p.tab && matches!(t, Tab::File(_) | Tab::Doc(_) | Tab::Web(_)) {
                 active = tabs.len();
             }
@@ -924,9 +928,17 @@ impl Esu {
     }
 
     pub(crate) fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        let (esu, data) = (cx.weak_entity(), self.store.dir().join("web"));
-        let tab = Tab::Web(cx.new(|cx| Web::new(esu, url, data, window, cx)));
-        if let Some(p) = self.cur_mut() { p.tabs.push(tab); p.tab = p.tabs.len() - 1 }
+        if self.cur().is_none() { return }
+        self.new_web(self.active, url, window, cx);
+        if let Some(p) = self.cur_mut() { p.tab = p.tabs.len() - 1 }
+    }
+
+    /// Thêm một tab web ở cuối, không chuyển sang nó.
+    pub(crate) fn new_web(&mut self, ix: usize, url: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<Web> {
+        let (esu, data, jar) = (cx.weak_entity(), self.store.dir().join("web"), crate::web::jar(&self.projects[ix].root));
+        let w = cx.new(|cx| Web::new(esu, url, data, jar, window, cx));
+        self.projects[ix].tabs.push(Tab::Web(w.clone()));
+        w
     }
 
     /// Tab Simulator của dự án đang xem; chưa có thì mở.
@@ -1299,6 +1311,13 @@ impl Esu {
     }
 
     fn drop_tab(&mut self, ix: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_tab(ix, tab, cx);
+        self.focus_tab(window, cx);
+        cx.notify();
+    }
+
+    /// Bỏ một tab mà không đụng tới bàn phím.
+    pub(crate) fn take_tab(&mut self, ix: usize, tab: usize, cx: &mut Context<Self>) {
         let p = &mut self.projects[ix];
         if tab < p.tabs.len() {
             match p.tabs.remove(tab) {
@@ -1315,8 +1334,6 @@ impl Esu {
                 p.left -= 1;
             }
         }
-        self.focus_tab(window, cx);
-        cx.notify();
     }
 
     pub fn page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {

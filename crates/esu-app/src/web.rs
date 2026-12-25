@@ -2,6 +2,7 @@
 //! Trang là một khung riêng của hệ điều hành nằm đè lên GPUI, nên phải ẩn đi mỗi khi có menu hay bảng chọn.
 use crate::app::Esu;
 use crate::i18n::{t, tr};
+use crate::project::Tab;
 use crate::ui::*;
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -9,13 +10,30 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use esu_core::browser;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Linux chưa nhúng được trang web, link mở ở trình duyệt ngoài.
 pub const HERE: bool = cfg!(any(target_os = "macos", windows));
+
+/// Số tab một phiên Claude được có cùng lúc. Mỗi trang tốn hàng chục tới hàng trăm MB.
+const MOST: usize = 6;
+/// Tab Claude dùng xong bao lâu thì cho trang nghỉ, nếu người dùng không nhìn.
+#[cfg(any(target_os = "macos", windows))]
+const REST: Duration = Duration::from_secs(60);
+
+/// Mã kho cookie và đăng nhập của một dự án. Theo thư mục, nên đóng dự án rồi mở lại vẫn còn đăng nhập.
+pub fn jar(root: &Path) -> [u8; 16] {
+    let sha = esu_ext::sign::sha256(root.to_string_lossy().as_bytes());
+    let mut b: [u8; 16] = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap_or(0));
+    // Dạng UUID phiên bản 8, để macOS nhận.
+    (b[6], b[8]) = (b[6] & 0x0f | 0x80, b[8] & 0x3f | 0x80);
+    b
+}
 
 /// Trang chỉ được đi tới địa chỉ web, không được mở file trên máy hay gọi app khác.
 pub fn allowed(url: &str) -> bool {
@@ -51,14 +69,40 @@ enum Event {
     Download(String),
 }
 
-/// Tab đang giao cho Claude.
+/// Phần trình duyệt của một phiên Claude, chung cho mọi tab của nó.
 #[derive(Default)]
-struct Driven {
-    /// Trang ngoài máy này được dùng cho tới khi đóng tab, và trang người dùng đã từ chối.
+pub struct Seat {
+    /// Trang ngoài máy này được dùng cho tới khi phiên hết tab.
     once: HashSet<String>,
+    /// Trang người dùng đã từ chối. Hỏi lại được khi họ nhắn tiếp.
     no: HashSet<String>,
+    /// Người dùng đã bấm Dừng; hết khi họ nhắn tiếp.
+    halt: bool,
+    /// Tab dùng gần nhất, và số của tab mới nhất.
+    cur: u64,
+    last: u64,
+}
+
+impl Seat {
+    /// Người dùng vừa nhắn cho phiên này.
+    pub fn spoken(&mut self) {
+        self.halt = false;
+        self.no.clear();
+    }
+}
+
+/// Tab đang giao cho Claude.
+struct Driven {
+    seat: Rc<RefCell<Seat>>,
+    /// Phiên Claude đang giữ tab, và số của tab trong phiên đó.
+    who: String,
+    n: u64,
+    /// Claude tự mở, không phải người dùng giao.
+    made: bool,
     /// Đang hỏi người dùng về trang này, và địa chỉ sẽ mở nếu họ đồng ý.
     asking: Option<(String, Option<String>)>,
+    /// Đã báo cho người dùng là có câu hỏi.
+    told: bool,
     /// Lần mở gần nhất bị từ chối.
     refused: Option<String>,
     /// Việc Claude vừa làm: loại và tên phần tử.
@@ -77,7 +121,16 @@ pub struct Web {
     /// Nơi trình duyệt cất cookie và bộ nhớ đệm trên Windows; macOS tự chọn chỗ.
     #[cfg_attr(not(windows), allow(dead_code))]
     data: PathBuf,
+    /// Kho cookie của dự án.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    jar: [u8; 16],
     shown: bool,
+    /// Lần cuối Claude dùng trang.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    used: Option<Instant>,
+    /// Đang chạy ở ngoài rìa cửa sổ: trang bị ẩn thì trình duyệt cho nó ngủ, Claude sẽ thấy trang đứng im.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    away: bool,
     loading: bool,
     /// Trang đã bắt đầu hiện, dù có thể chưa tải xong.
     came: bool,
@@ -95,7 +148,7 @@ pub struct Web {
 
 impl Web {
     /// Trang chỉ được tải khi tab hiện ra lần đầu.
-    pub fn new(esu: WeakEntity<Esu>, url: String, data: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(esu: WeakEntity<Esu>, url: String, data: PathBuf, jar: [u8; 16], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(t("Địa chỉ web, vd. localhost:3000")).default_value(url.clone()));
         let keep = vec![cx.subscribe_in(&address, window, |this, _, e: &InputEvent, window, cx| if let InputEvent::PressEnter { .. } = e { this.submit(window, cx) })];
         let (tx, rx) = async_channel::unbounded();
@@ -105,7 +158,7 @@ impl Web {
             }
         }).detach();
         Self {
-            esu, url, title: String::new(), address, data, shown: false, loading: false, came: false, driven: None, width: None, note: None, turn: 0, focus: cx.focus_handle(), events: tx, _keep: keep,
+            esu, url, title: String::new(), address, data, jar, shown: false, used: None, away: false, loading: false, came: false, driven: None, width: None, note: None, turn: 0, focus: cx.focus_handle(), events: tx, _keep: keep,
             #[cfg(any(target_os = "macos", windows))]
             page: None,
         }
@@ -186,8 +239,10 @@ impl Web {
                 }
                 self.changed(cx);
             }
-            // Claude chỉ có một tab, nên trang mới mở ngay tại chỗ.
-            Event::Open(url) if allowed(&url) && self.driven.is_some() => self.go(url, window, cx),
+            Event::Open(url) if allowed(&url) && self.driven.is_some() => {
+                let (esu, me) = (self.esu.clone(), cx.entity());
+                window.defer(cx, move |window, cx| { let _ = esu.update(cx, |e, cx| e.popup(&me, url, window, cx)); });
+            }
             Event::Open(url) if allowed(&url) => {
                 let esu = self.esu.clone();
                 window.defer(cx, move |window, cx| { let _ = esu.update(cx, |e, cx| e.browse(&url, false, window, cx)); });
@@ -201,7 +256,46 @@ impl Web {
     pub fn show(&mut self, on: bool, cx: &mut Context<Self>) {
         self.shown = on;
         #[cfg(any(target_os = "macos", windows))]
-        if let Some(p) = &self.page && p.read(cx).visible() != on { let _ = p.read(cx).set_visible(on); }
+        if let Some(p) = &self.page {
+            if p.read(cx).visible() != on { let _ = p.read(cx).set_visible(on); }
+            if on { self.away = false } else { self.park(cx) }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = cx;
+    }
+
+    /// Tab Claude đang dùng mà người dùng không nhìn: trang vẫn chạy, nằm ngoài rìa cửa sổ. Dùng xong thì ẩn hẳn.
+    #[cfg(any(target_os = "macos", windows))]
+    fn park(&mut self, cx: &mut Context<Self>) {
+        let away = self.driven.is_some() && self.used.is_some_and(|t| t.elapsed() < REST);
+        let Some(p) = &self.page else { return };
+        let raw = p.read(cx).raw();
+        stay_awake(raw, away);
+        if self.shown || away == self.away { return }
+        if away && let Ok(mut b) = raw.bounds() {
+            b.position = wry::dpi::LogicalPosition::new(-20_000., 0.).into();
+            let _ = raw.set_bounds(b);
+        }
+        let _ = raw.set_visible(away);
+        self.away = away;
+    }
+
+    /// Claude vừa dùng trang.
+    fn touch(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let running = self.used.replace(Instant::now()).is_some_and(|t| t.elapsed() < REST);
+            self.park(cx);
+            if running { return }
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let Ok(true) = this.update(cx, |this, cx| {
+                    let on = this.used.is_some_and(|t| t.elapsed() < REST);
+                    if !on { this.used = None; this.park(cx) }
+                    on
+                }) else { return };
+            }).detach();
+        }
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = cx;
     }
@@ -244,6 +338,11 @@ impl Web {
             .with_download_started_handler(move |url, _| { let _ = save.try_send(Event::Download(url)); false })
             .with_document_title_changed_handler(move |s| { let _ = title.try_send(Event::Title(s)); })
             .with_on_page_load_handler(move |e, url| { let _ = load.try_send(match e { PageLoadEvent::Started => Event::Started(url), PageLoadEvent::Finished => Event::Finished(url) }); });
+        // Mỗi dự án một kho cookie. macOS dưới 14 không có tính năng này nên dùng chung.
+        #[cfg(target_os = "macos")]
+        let builder = wry::WebViewBuilderExtDarwin::with_data_store_identifier(builder, self.jar);
+        #[cfg(windows)]
+        let builder = wry::WebViewBuilderExtWindows::with_profile_name(builder, format!("p{}", self.jar.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         let builder = if let Some(d) = &mut self.driven {
             d.early = true;
             builder.with_initialization_script_for_main_only(browser::early(), true)
@@ -293,11 +392,34 @@ impl Web {
         self.driven.is_some()
     }
 
-    /// Giao hoặc lấy lại tab. Giao tab đang mở nghĩa là đồng ý cho dùng trang đang hiện.
-    pub fn hand(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.driven = on.then(|| Driven { once: browser::site(&self.url).into_iter().collect(), ..Driven::default() });
+    /// Claude tự mở tab này và vẫn đang giữ nó.
+    pub fn made(&self) -> bool {
+        self.driven.as_ref().is_some_and(|d| d.made)
+    }
+
+    /// Đang đợi người dùng trả lời có cho dùng một trang không.
+    pub fn asking(&self) -> bool {
+        self.driven.as_ref().is_some_and(|d| d.asking.is_some())
+    }
+
+    fn give(&mut self, d: Option<Driven>, cx: &mut Context<Self>) {
+        let on = d.is_some();
+        self.driven = d;
         if on && self.came { self.listen(cx) }
+        #[cfg(any(target_os = "macos", windows))]
+        self.park(cx);
         self.changed(cx);
+    }
+
+    /// Câu hỏi có thể vừa được trả lời ở tab khác của cùng phiên.
+    fn settle(&mut self, sites: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.driven else { return };
+        let Some((site, _)) = &d.asking else { return };
+        let (yes, no) = { let s = d.seat.borrow(); (s.once.contains(site) || sites.contains(site), s.no.contains(site)) };
+        if !yes && !no { return }
+        let Some((site, then)) = d.asking.take() else { return };
+        if !yes { d.refused = Some(site) } else if let Some(url) = then { self.go(url, window, cx); self.prepare(window, cx); self.touch(cx) }
+        cx.notify();
     }
 
     /// Bắt đầu ghi console và lỗi của trang đang hiện.
@@ -321,9 +443,10 @@ impl Web {
     fn gate(&mut self, url: &str, sites: &[String], then: Option<String>, cx: &mut Context<Self>) -> Option<Value> {
         let site = browser::site(url)?;
         let d = self.driven.as_mut()?;
-        if d.once.contains(&site) || sites.contains(&site) { return None }
-        if d.no.contains(&site) { return Some(json!({"state": "denied", "site": site})) }
-        if d.asking.as_ref().is_none_or(|a| a.0 != site) { d.asking = Some((site.clone(), then)); cx.notify() }
+        let (yes, no) = { let s = d.seat.borrow(); (s.once.contains(&site) || sites.contains(&site), s.no.contains(&site)) };
+        if yes { return None }
+        if no { return Some(json!({"state": "denied", "site": site})) }
+        if d.asking.as_ref().is_none_or(|a| a.0 != site) { (d.asking, d.told) = (Some((site.clone(), then)), false); cx.notify() }
         Some(json!({"state": "ask", "site": site}))
     }
 
@@ -335,6 +458,7 @@ impl Web {
             if let Some(v) = self.gate(&url, sites, Some(url.clone()), cx) { return v }
             self.go(url, window, cx);
             self.prepare(window, cx);
+            self.touch(cx);
         } else {
             match v["go"].as_str() {
                 Some("reload") => { let url = self.at(cx); self.go(url, window, cx) }
@@ -343,8 +467,10 @@ impl Web {
                 _ if self.url.is_empty() => return json!({"error": "Thiếu url"}),
                 _ => {}
             }
+            self.prepare(window, cx);
+            self.touch(cx);
         }
-        self.state(sites, cx)
+        self.state(sites, window, cx)
     }
 
     /// Cửa sổ đang bị che thì không vẽ lại, nhưng Claude vẫn cần trang: dựng luôn, ẩn, với cỡ gần đúng.
@@ -375,7 +501,8 @@ impl Web {
         cx.notify();
     }
 
-    pub fn state(&mut self, sites: &[String], cx: &mut Context<Self>) -> Value {
+    pub fn state(&mut self, sites: &[String], window: &mut Window, cx: &mut Context<Self>) -> Value {
+        self.settle(sites, window, cx);
         let Some(d) = &self.driven else { return json!({"state": "missing"}) };
         if let Some((site, _)) = &d.asking { return json!({"state": "ask", "site": site}) }
         if let Some(site) = &d.refused { return json!({"state": "denied", "site": site}) }
@@ -393,11 +520,12 @@ impl Web {
 
     /// Nhờ trang làm một việc. Trả lời qua `back` vì trang chạy script không đồng bộ.
     pub fn call(&mut self, v: &Value, sites: &[String], back: Sender<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.state(sites, cx);
+        let now = self.state(sites, window, cx);
         let shown = now["state"] == "loading" && now["shown"] == true;
         if now["state"] != "ready" && !shown { let _ = back.send(now); return }
         let url = self.at(cx);
         if shown && let Some(v) = self.gate(&url, sites, None, cx) { let _ = back.send(v); return }
+        self.touch(cx);
         #[cfg(any(target_os = "macos", windows))]
         if let Some(p) = &self.page {
             if v["do"] == "shot" {
@@ -427,8 +555,8 @@ impl Web {
     fn answer(&mut self, yes: bool, always: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = &mut self.driven else { return };
         let Some((site, then)) = d.asking.take() else { return };
-        if !yes { d.no.insert(site.clone()); d.refused = Some(site); return cx.notify() }
-        d.once.insert(site.clone());
+        if !yes { d.seat.borrow_mut().no.insert(site.clone()); d.refused = Some(site); return cx.notify() }
+        d.seat.borrow_mut().once.insert(site.clone());
         if always {
             let (esu, me) = (self.esu.clone(), cx.entity());
             window.defer(cx, move |_, cx| { let _ = esu.update(cx, |e, cx| e.always_allow(&me, site, cx)); });
@@ -462,66 +590,207 @@ impl Web {
     }
 }
 
+impl crate::project::Project {
+    /// Tab web đang đợi người dùng cho phép.
+    pub fn web_asks(&self, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|t| matches!(t, Tab::Web(w) if w.read(cx).asking()))
+    }
+
+    /// Các tab của một phiên Claude: vị trí, số và trang. Theo thứ tự mở.
+    fn webs_of(&self, who: &str, cx: &App) -> Vec<(usize, u64, Entity<Web>)> {
+        let mut all: Vec<_> = self.tabs.iter().enumerate().filter_map(|(i, t)| {
+            let Tab::Web(w) = t else { return None };
+            w.read(cx).driven.as_ref().filter(|d| d.who == who).map(|d| (i, d.n, w.clone()))
+        }).collect();
+        all.sort_by_key(|x| x.1);
+        all
+    }
+}
+
+/// Đầu tên của những phiên Claude nằm trong khung chat của cửa sổ này.
+fn ours() -> String {
+    format!("c{}-", std::process::id())
+}
+
 impl Esu {
+    /// Tên phiên Claude đang hiện, để trình duyệt biết tab nào của ai.
+    pub fn who(&mut self) -> String {
+        let id = self.id();
+        let Some(p) = self.cur_mut() else { return String::new() };
+        if p.chat.who.is_empty() { p.chat.who = format!("{}{id}", ours()) }
+        p.chat.who.clone()
+    }
+
+    /// Người dùng vừa nhắn cho phiên đang hiện. Phiên chạy ngoài IDE không biết lúc nào được nhắn, nên tính luôn.
+    pub fn spoke(&mut self) {
+        if let Some(p) = self.cur_mut() {
+            for (_, s) in p.web.iter().filter(|(k, _)| **k == p.chat.who || !k.starts_with(&ours())) { s.borrow_mut().spoken() }
+        }
+    }
+
+    fn seat(&mut self, ix: usize, w: &Entity<Web>, who: &str, made: bool, cx: &mut Context<Self>) -> Rc<RefCell<Seat>> {
+        let seat = self.projects[ix].web.entry(who.into()).or_default().clone();
+        let n = { let mut s = seat.borrow_mut(); s.last += 1; s.last };
+        let d = Driven { seat: seat.clone(), who: who.into(), n, made, asking: None, told: false, refused: None, step: None, early: false };
+        w.update(cx, |w, cx| w.give(Some(d), cx));
+        seat
+    }
+
     /// Yêu cầu của MCP server về trình duyệt trong app.
     pub fn on_web(&mut self, ix: usize, v: &Value, back: Sender<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let p = &self.projects[ix];
+        let p = &mut self.projects[ix];
         let say = |v: Value| { let _ = back.send(v); };
         if !HERE || p.saved.claude.no_browser { return say(json!({"state": "off", "note": "Người dùng đã tắt trình duyệt trong app cho dự án này"})) }
-        if p.web_halt { return say(json!({"state": "stopped"})) }
+        if p.state == esu_core::governor::State::Asleep { return say(json!({"state": "off", "note": "Dự án này đang ngủ trong Esu IDE. Nhờ người dùng bấm mở nó rồi thử lại."})) }
+        let who = v["who"].as_str().unwrap_or("").to_string();
+        let seat = p.web.entry(who.clone()).or_default().clone();
+        if seat.borrow().halt { return say(json!({"state": "stopped"})) }
         let sites = p.saved.claude.sites.clone();
-        let mine = |p: &crate::project::Project, cx: &App| p.tabs.iter().enumerate().find_map(|(i, t)| if let crate::project::Tab::Web(w) = t && w.read(cx).driven() { Some((i, w.clone())) } else { None });
-        if v["do"] == "open" {
-            if ix != self.active { self.activate(ix, window, cx) }
-            let w = match mine(&self.projects[ix], cx) {
-                Some((i, w)) => { self.projects[ix].tab = i; w }
-                None => {
-                    self.open_web(String::new(), window, cx);
-                    let Some(crate::project::Tab::Web(w)) = self.projects[ix].tabs.last() else { return };
-                    let w = w.clone();
-                    w.update(cx, |w, cx| w.hand(true, cx));
-                    w
-                }
-            };
-            cx.notify();
-            return say(w.update(cx, |w, cx| w.open_for_claude(v, &sites, window, cx)));
+        let mine = p.webs_of(&who, cx);
+        let (want, cur) = (v["tab"].as_u64().filter(|n| *n > 0), seat.borrow().cur);
+        let find = |n: u64| mine.iter().find(|m| m.1 == n).cloned();
+        let now = match want { Some(n) => find(n), None => find(cur).or_else(|| mine.last().cloned()) };
+        let op = v["do"].as_str().unwrap_or("");
+        if op == "tabs" {
+            if let Some((i, _, w)) = &now && v["close"] == true {
+                // Tab người dùng giao thì trả lại, không đóng.
+                if w.read(cx).made() { self.take_tab(ix, *i, cx) } else { w.update(cx, |w, cx| w.give(None, cx)) }
+                cx.notify();
+            } else if v["close"] == true { return say(json!({"error": "Không có tab này"})) }
+            return say(json!({"tabs": self.roll(ix, &who, &sites, cx)}));
         }
-        let Some((_, w)) = mine(p, cx) else { return say(json!({"state": "missing"})) };
-        w.update(cx, |w, cx| match v["do"].as_str() {
-            Some("state") => { let _ = back.send(w.state(&sites, cx)); }
-            Some("step") => { w.step(v, cx); let _ = back.send(json!({})); }
-            Some("call" | "shot") => w.call(v, &sites, back, window, cx),
-            _ => { let _ = back.send(json!({"error": "Không hiểu yêu cầu"})); }
-        });
+        let new = op == "open" && (v["new"] == true || now.is_none() && want.is_none());
+        let (n, w) = if new {
+            if v["url"].as_str().is_none_or(|u| u.trim().is_empty()) { return say(json!({"error": "Thiếu url"})) }
+            if mine.len() >= MOST { return say(json!({"error": format!("Đã có {MOST} tab. Đóng bớt bằng browser_tabs, hoặc mở ngay trong một tab đang có.")})) }
+            if mine.is_empty() { seat.borrow_mut().once.clear() }
+            let w = self.new_web(ix, String::new(), window, cx);
+            self.seat(ix, &w, &who, true, cx);
+            // Tab đầu tiên hiện ra khi người dùng đang xem đúng phiên này; còn lại mở ở nền.
+            let p = &mut self.projects[ix];
+            if mine.is_empty() && ix == self.active && p.chat.who == who { p.tab = p.tabs.len() - 1 }
+            let n = seat.borrow().last;
+            (n, w)
+        } else {
+            let Some((_, n, w)) = now else { return say(json!({"state": "missing"})) };
+            (n, w)
+        };
+        seat.borrow_mut().cur = n;
+        match op {
+            "open" | "state" => {
+                let mut r = w.update(cx, |w, cx| if op == "open" { w.open_for_claude(v, &sites, window, cx) } else { w.state(&sites, window, cx) });
+                if new && (!r["error"].is_null() || r["state"] == "denied") && let Some(i) = self.projects[ix].webs_of(&who, cx).iter().find(|m| m.1 == n).map(|m| m.0) { self.take_tab(ix, i, cx) }
+                (r["tab"], r["tabs"]) = (json!(n), self.roll(ix, &who, &sites, cx));
+                say(r);
+            }
+            "step" => { w.update(cx, |w, cx| w.step(v, cx)); say(json!({})) }
+            "call" | "shot" => w.update(cx, |w, cx| w.call(v, &sites, back.clone(), window, cx)),
+            _ => say(json!({"error": "Không hiểu yêu cầu"})),
+        }
+        self.call_user(ix, &w, cx);
+        cx.notify();
     }
 
-    fn home_of(&mut self, w: &Entity<Web>) -> Option<&mut crate::project::Project> {
-        self.projects.iter_mut().find(|p| p.tabs.iter().any(|t| matches!(t, crate::project::Tab::Web(x) if x == w)))
+    /// Danh sách tab của một phiên, cho Claude đọc. Trang chưa được phép thì chỉ nói tên trang.
+    fn roll(&self, ix: usize, who: &str, sites: &[String], cx: &App) -> Value {
+        json!(self.projects[ix].webs_of(who, cx).iter().map(|(_, n, w)| {
+            let w = w.read(cx);
+            let closed = browser::site(&w.url).filter(|s| !sites.contains(s) && !w.driven.as_ref().is_some_and(|d| d.seat.borrow().once.contains(s)));
+            match closed { Some(s) => json!({"n": n, "title": "", "url": s}), None => json!({"n": n, "title": w.title.chars().take(60).collect::<String>(), "url": w.url.chars().take(200).collect::<String>()}) }
+        }).collect::<Vec<_>>())
     }
 
-    /// Người dùng giao một tab cho Claude. Mỗi dự án chỉ một tab.
+    /// Có câu hỏi mới thì đưa tab ra trước nếu người dùng đang xem đúng phiên đó, còn không thì chỉ báo.
+    fn call_user(&mut self, ix: usize, w: &Entity<Web>, cx: &mut Context<Self>) {
+        let Some(site) = w.update(cx, |w, _| w.driven.as_mut().filter(|d| !d.told).and_then(|d| { let s = d.asking.as_ref()?.0.clone(); d.told = true; Some(s) })) else { return };
+        let p = &mut self.projects[ix];
+        let here = ix == self.active && w.read(cx).driven.as_ref().is_some_and(|d| d.who == p.chat.who);
+        if here && let Some(i) = p.tabs.iter().position(|t| matches!(t, Tab::Web(x) if x == w)) { p.tab = i; return }
+        let name = p.name.clone();
+        self.say(tr!("Claude ở {name} muốn dùng {site}. Bấm vào dự án đó để trả lời."), false, cx);
+    }
+
+    /// Trang Claude đang dùng muốn mở cửa sổ mới: thành một tab nữa của phiên đó.
+    fn popup(&mut self, w: &Entity<Web>, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.home_of(w) else { return };
+        let Some(who) = w.read(cx).driven.as_ref().map(|d| d.who.clone()) else { return };
+        if self.projects[ix].webs_of(&who, cx).len() >= MOST { return w.update(cx, |w, cx| w.go(url, window, cx)) }
+        let new = self.new_web(ix, String::new(), window, cx);
+        self.seat(ix, &new, &who, true, cx);
+        new.update(cx, |n, cx| { n.go(url, window, cx); n.prepare(window, cx); n.touch(cx) });
+        let p = &mut self.projects[ix];
+        if matches!(p.tabs.get(p.tab), Some(Tab::Web(x)) if x == w) { p.tab = p.tabs.len() - 1 }
+        cx.notify();
+    }
+
+    /// Phiên Claude đã đóng thì trả tab: tab Claude tự mở mà không ai đang xem thì đóng luôn.
+    pub fn free_webs(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let p = &mut self.projects[ix];
+        let live: HashSet<String> = p.chats().map(|c| c.who.clone()).collect();
+        let gone = |k: &str| k.starts_with(&ours()) && !live.contains(k);
+        p.web.retain(|k, _| !gone(k));
+        for i in (0..p.tabs.len()).rev() {
+            let p = &self.projects[ix];
+            let Tab::Web(w) = &p.tabs[i] else { continue };
+            let Some((who, made)) = w.read(cx).driven.as_ref().map(|d| (d.who.clone(), d.made)) else { continue };
+            if !gone(&who) { continue }
+            if made && i != p.main_ix() { self.take_tab(ix, i, cx) } else { w.clone().update(cx, |w, cx| w.give(None, cx)) }
+        }
+    }
+
+    fn home_of(&self, w: &Entity<Web>) -> Option<usize> {
+        self.projects.iter().position(|p| p.tabs.iter().any(|t| matches!(t, Tab::Web(x) if x == w)))
+    }
+
+    /// Người dùng giao một tab cho phiên Claude đang hiện. Giao nghĩa là đồng ý cho dùng trang đang mở.
     fn hand_over(&mut self, w: &Entity<Web>, cx: &mut Context<Self>) {
-        let Some(p) = self.home_of(w) else { return };
-        p.web_halt = false;
+        let Some(ix) = self.home_of(w).filter(|ix| *ix == self.active) else { return };
+        let who = self.who();
+        let site = browser::site(&w.read(cx).url);
+        let seat = self.seat(ix, w, &who, false, cx);
+        {
+            let mut s = seat.borrow_mut();
+            s.spoken();
+            s.cur = s.last;
+            s.once.extend(site);
+        }
+        let p = &mut self.projects[ix];
         let (id, off) = (p.id, std::mem::take(&mut p.saved.claude.no_browser));
-        let all: Vec<_> = p.tabs.iter().filter_map(|t| if let crate::project::Tab::Web(x) = t { Some(x.clone()) } else { None }).collect();
-        for x in all { let on = x == *w; if on || x.read(cx).driven() { x.update(cx, |x, cx| x.hand(on, cx)) } }
         if off { self.refresh_claude(id, cx) }
         self.say(t("Đã giao tab này. Hãy nói với Claude cần làm gì trên trang."), false, cx);
     }
 
+    /// Người dùng bấm Dừng: phiên đó mất mọi tab, và chỉ được dùng lại trình duyệt sau khi họ nhắn tiếp.
     fn take_back(&mut self, w: &Entity<Web>, cx: &mut Context<Self>) {
-        // Claude chỉ được dùng lại sau khi người dùng nhắn tiếp.
-        if let Some(p) = self.home_of(w) { p.web_halt = true }
-        w.update(cx, |w, cx| w.hand(false, cx));
+        let Some(ix) = self.home_of(w) else { return };
+        let Some((who, seat)) = w.read(cx).driven.as_ref().map(|d| (d.who.clone(), d.seat.clone())) else { return };
+        seat.borrow_mut().halt = true;
+        for (_, _, w) in self.projects[ix].webs_of(&who, cx) { w.update(cx, |w, cx| w.give(None, cx)) }
         cx.notify();
     }
 
     fn always_allow(&mut self, w: &Entity<Web>, site: String, cx: &mut Context<Self>) {
-        if let Some(p) = self.home_of(w) && !p.saved.claude.sites.contains(&site) { p.saved.claude.sites.push(site) }
+        if let Some(p) = self.home_of(w).map(|ix| &mut self.projects[ix]) && !p.saved.claude.sites.contains(&site) { p.saved.claude.sites.push(site) }
         self.persist(cx);
     }
 }
+
+/// Cửa sổ IDE bị app khác che thì WebKit cho trang ngủ: hoạt ảnh đứng im, đồng hồ chạy mỗi giây một nhịp.
+/// Claude đang thử trang thì phải thấy nó chạy thật. Windows không ngủ theo cửa sổ che.
+#[cfg(target_os = "macos")]
+fn stay_awake(raw: &wry::WebView, on: bool) {
+    use objc2::{msg_send, runtime::NSObjectProtocol, sel};
+    use wry::WebViewExtMacOS;
+    let v = raw.webview();
+    // WebKit không công bố lời gọi này, nên chỉ dùng khi máy còn có.
+    if v.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+        // SAFETY: đã kiểm là có; nhận một BOOL và không trả về gì.
+        let _: () = unsafe { msg_send![&*v, _setWindowOcclusionDetectionEnabled: !on] };
+    }
+}
+
+#[cfg(windows)]
+fn stay_awake(_: &wry::WebView, _: bool) {}
 
 /// Bộ màu đang dùng là nền tối.
 #[cfg(any(target_os = "macos", windows))]
@@ -550,7 +819,26 @@ impl Render for Web {
 
 #[cfg(test)]
 mod tests {
-    use super::{address, allowed, host};
+    use super::{Seat, address, allowed, host, jar};
+    use std::path::Path;
+
+    #[test]
+    fn each_project_keeps_its_own_logins() {
+        let a = jar(Path::new("/du-an/a"));
+        // Mã này là nơi đăng nhập đang nằm: đổi cách tính là mọi người bị đăng xuất.
+        assert_eq!(a, jar(Path::new("/du-an/a")));
+        assert_ne!(a, jar(Path::new("/du-an/b")));
+        assert_eq!((a[6] >> 4, a[8] >> 6), (8, 2));
+    }
+
+    #[test]
+    fn a_new_message_lifts_stop_and_refusals_only() {
+        let mut s = Seat { halt: true, cur: 2, last: 3, ..Seat::default() };
+        s.no.insert("a.com".into());
+        s.once.insert("b.com".into());
+        s.spoken();
+        assert!(!s.halt && s.no.is_empty() && s.once.contains("b.com") && (s.cur, s.last) == (2, 3));
+    }
 
     #[test]
     fn reads_typed_addresses() {
