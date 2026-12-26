@@ -5,7 +5,7 @@ members = ["crates/esu-core", "crates/esu-doc", "crates/esu-ext", "crates/esu-si
 exclude = ["engines", "sdk"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/ezcon-dev/ezcon-ide"
